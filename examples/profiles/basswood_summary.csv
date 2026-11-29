@@ -1,0 +1,7 @@
+coupon,speed_mm_s,power_pct,lines_per_cm,direction,L_min,L_max,dL,g_min,g_max,repeat_sd_L,rmse_L,g_threshold,u0,k,profile
+0,100.0,30.0,100.0,darkens,32.75,100.0,67.24,0.0,173.0,0.154,0.02,171.8,0.2798,1.548,examples/profiles/basswood_c0.json
+1,200.0,30.0,100.0,darkens,56.94,100.04,43.1,0.0,173.0,0.195,0.03,171.1,0.4921,1.506,examples/profiles/basswood_c1.json
+2,400.0,30.0,100.0,darkens,78.97,99.97,21.0,0.0,165.0,0.139,0.038,172.4,0.8223,1.544,examples/profiles/basswood_c2.json
+3,100.0,60.0,100.0,darkens,27.67,99.98,72.31,90.0,214.0,0.1,0.078,212.8,0.1384,1.516,examples/profiles/basswood_c3.json
+4,200.0,60.0,100.0,darkens,28.25,100.02,71.78,8.0,214.0,0.18,0.039,213.0,0.247,1.51,examples/profiles/basswood_c4.json
+5,400.0,60.0,100.0,darkens,42.15,99.98,57.83,0.0,214.0,0.22,0.009,212.4,0.4437,1.501,examples/profiles/basswood_c5.json

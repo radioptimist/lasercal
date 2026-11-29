@@ -1,0 +1,93 @@
+import json
+import xml.etree.ElementTree as ET
+
+import cv2
+import numpy as np
+import pytest
+
+from lasercal.target import (
+    TargetSpec,
+    arrange_levels,
+    build_layout,
+    parse_qr_payload,
+    patch_levels,
+    render_sheet,
+    write_target,
+)
+
+
+def test_levels_include_endpoints():
+    v = patch_levels(32)
+    assert v[0] == 0 and v[-1] == 255 and len(np.unique(v)) == 32
+
+
+def test_arrangement_counts_and_no_adjacent_repeats():
+    g = arrange_levels(32, 2, seed=0)
+    vals, counts = np.unique(g, return_counts=True)
+    assert set(vals) == set(patch_levels(32))
+    assert counts.min() >= 2
+    assert not (g[:, 1:] == g[:, :-1]).any()
+    assert not (g[1:, :] == g[:-1, :]).any()
+
+
+def test_arrangement_is_seeded():
+    assert np.array_equal(arrange_levels(16, 2, 5), arrange_levels(16, 2, 5))
+    assert not np.array_equal(arrange_levels(16, 2, 5), arrange_levels(16, 2, 6))
+
+
+def test_layout_is_deterministic():
+    a = build_layout(TargetSpec(speeds_mm_s=[100, 200], powers_pct=[50]))
+    b = build_layout(TargetSpec(speeds_mm_s=[100, 200], powers_pct=[50]))
+    assert a["layout_hash"] == b["layout_hash"]
+    assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def test_patches_inside_coupon_and_disjoint_from_fiducials():
+    layout = build_layout(TargetSpec())
+    g = layout["coupon"]
+    W, H = g["size_mm"]
+
+    def overlap(r1, r2):
+        return not (r1[0] + r1[2] <= r2[0] or r2[0] + r2[2] <= r1[0] or r1[1] + r1[3] <= r2[1] or r2[1] + r2[3] <= r1[1])
+
+    others = [m["rect"] for m in g["markers"]] + [g["qr_rect"], g["label_rect"]]
+    for p in g["patches"]:
+        x, y, w, h = p["rect"]
+        assert 0 <= x and x + w <= W and 0 <= y and y + h <= H
+        assert not any(overlap(p["rect"], o) for o in others)
+
+
+def test_rendered_sheet_markers_and_qr_decode(tmp_path):
+    spec = TargetSpec(levels=16, speeds_mm_s=[100, 300], powers_pct=[40, 80], lines_per_cm=100)
+    layout = write_target(spec, tmp_path / "sheet")
+    img = render_sheet(layout, px_per_mm=8)
+    img = cv2.copyMakeBorder(img, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+
+    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250))
+    _, ids, _ = det.detectMarkers(img)
+    assert ids is not None
+    assert sorted(ids.ravel().tolist()) == list(range(16))
+
+    cp = layout["coupons"][3]
+    ox, oy = cp["offset_mm"]
+    W, H = layout["coupon"]["size_mm"]
+    crop = img[40 + int(oy * 8) : 40 + int((oy + H) * 8), 40 + int(ox * 8) : 40 + int((ox + W) * 8)]
+    text, _, _ = cv2.QRCodeDetector().detectAndDecode(crop)
+    info = parse_qr_payload(text)
+    assert info["index"] == 3
+    assert info["speed_mm_s"] == 300 and info["power_pct"] == 80 and info["lines_per_cm"] == 100
+    assert info["layout_hash"] == layout["layout_hash"]
+
+
+def test_svg_is_valid_and_mm_sized(tmp_path):
+    layout = write_target(TargetSpec(speeds_mm_s=[100, 200]), tmp_path / "t.svg")
+    root = ET.parse(layout["_paths"]["svg"]).getroot()
+    assert root.attrib["width"].endswith("mm")
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    assert len(root.findall("s:image", ns)) == 2
+    assert root.find("s:g[@id='fiducials']", ns) is not None
+
+
+def test_too_many_coupons():
+    with pytest.raises(ValueError):
+        build_layout(TargetSpec(speeds_mm_s=list(range(1, 9)), powers_pct=list(range(1, 9))))

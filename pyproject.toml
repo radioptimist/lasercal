@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lasercal"
+version = "0.1.0"
+description = "Grayscale calibration toolkit for laser engravers: coupons, camera measurement, transfer-curve fitting and image pre-correction."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "opencv-contrib-python-headless>=4.8",
+    "scikit-image>=0.21",
+    "Pillow>=10",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+lasercal = "lasercal.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["lasercal*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
