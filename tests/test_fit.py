@@ -95,15 +95,6 @@ def test_glossy_char_warning():
     assert np.all(np.diff(fit.forward(np.arange(256))) >= -1e-9)
 
 
-def test_parametric_recovers_physics():
-    m = MATERIALS["basswood"]
-    g, L, _ = synth(speed=200, power=50, noise=0.15)
-    p = fit_curve(g, L).parametric
-    assert abs(p["u_th"] - m.threshold_pct / 50) < 0.02
-    assert abs(p["k"] - m.k) < 0.2
-    assert p["rmse"] < 0.4
-
-
 def test_profile_roundtrip(tmp_path):
     g, L, _ = synth()
     fit = fit_curve(g, L, {"speed_mm_s": 200, "power_pct": 50, "lines_per_cm": 100}, coupon=0)

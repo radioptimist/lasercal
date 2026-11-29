@@ -1,7 +1,0 @@
-speed_mm_s,power_pct,lines_per_cm,dL,L_min,L_max,repeat_sd_L,tones,job_seconds,pareto,X0,profile
-100.0,30.0,100.0,67.24,32.75,100.0,0.154,30.2,1040.0,0,8.1608,examples/profiles/basswood_c0.json
-200.0,30.0,100.0,43.1,56.94,100.04,0.195,19.7,520.0,0,7.3331,examples/profiles/basswood_c1.json
-400.0,30.0,100.0,21.0,78.97,99.97,0.14,10.1,260.0,0,6.6184,examples/profiles/basswood_c2.json
-100.0,60.0,100.0,72.31,27.67,99.98,0.1,32.4,1040.0,1,8.1962,examples/profiles/basswood_c3.json
-200.0,60.0,100.0,71.78,28.25,100.02,0.18,32.2,520.0,1,7.3499,examples/profiles/basswood_c4.json
-400.0,60.0,100.0,57.83,42.15,99.98,0.22,26.1,260.0,1,6.6525,examples/profiles/basswood_c5.json

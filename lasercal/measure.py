@@ -29,9 +29,7 @@ Pipeline, per coupon found in the image
    from edge effects and tube lag. Per pixel, the relative luminance is
    ``Y / F``. The patch value is ``L* = L*(median(Y/F))``, which equals the
    median of per-pixel L* because L* is monotone. The spread is
-   ``1.4826 * MAD`` of per-pixel L*. ``a*`` and ``b*`` are computed relative to
-   the material's own white (so unburned material reads a* = b* = 0), which
-   shows the hue shift of the burn.
+   ``1.4826 * MAD`` of per-pixel L*.
 
 Units: L* is *relative*. Unburned material is 100 by construction. Camera
 RGB is not colorimetric, but this relative measure only needs the camera to
@@ -154,32 +152,6 @@ def coupon_homography(
     if H is None:
         return None
     return H, len(src), rms
-
-
-def manual_homography(img_u8: np.ndarray, layout: dict, k: int) -> np.ndarray | None:
-    """Fallback: the user clicks the four marker centres of coupon ``k``.
-
-    Order: top-left, top-right, bottom-right, bottom-left, as labeled on the
-    coupon (i.e. the corners of the *coupon*, regardless of photo rotation).
-    """
-    import matplotlib.pyplot as plt
-
-    geom = layout["coupon"]
-    centres_mm = np.array([np.mean(m["corners_mm"], axis=0) for m in geom["markers"]])
-    fig, ax = plt.subplots(figsize=(11, 8))
-    ax.imshow(img_u8)
-    ax.set_title(
-        f"Coupon #{k}: click the CENTRES of its 4 markers: TL, TR, BR, BL (as printed).\n"
-        "Right-click undoes the last point; press Enter to finish (fewer than 4 skips this coupon)."
-    )
-    try:
-        pts = plt.ginput(4, timeout=0)
-    finally:
-        plt.close(fig)
-    if len(pts) < 4:
-        return None
-    H, _ = cv2.findHomography(centres_mm, np.array(pts, float), 0)
-    return H
 
 
 # --------------------------------------------------------------------------
@@ -323,7 +295,6 @@ class CouponResult:
     H: np.ndarray
     n_markers: int
     reproj_rms_px: float
-    manual: bool
     qr: dict | None
     qr_hash_ok: bool | None
     flat: FlatField
@@ -331,8 +302,6 @@ class CouponResult:
     px_per_mm_photo: float
     patches: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    rect_srgb: np.ndarray | None = None  # flat-corrected, for debug
-    bg_mask: np.ndarray | None = None
 
     @property
     def gap_dL(self) -> float:
@@ -372,7 +341,6 @@ def measure_coupon(
     r: float = 20.0,
     sample_frac: float = 0.55,
     flat_degree: int = 2,
-    keep_debug: bool = False,
 ) -> CouponResult:
     geom = layout["coupon"]
     cp = coupon_by_index(layout, k)
@@ -387,7 +355,7 @@ def measure_coupon(
     ppm_photo = float(np.sqrt(abs(ex[0] * ey[1] - ex[1] * ey[0])))
 
     qr = _read_qr(rect, layout, r)
-    qr_ok = None if qr is None else (qr.get("layout_hash") == layout["layout_hash"] and qr.get("index") == k)
+    qr_ok = None if qr is None else (qr.get("layout_hash") == layout["layout_hash"].lower() and qr.get("index") == k)
 
     Y = rect @ color.M_RGB_TO_XYZ[1].astype(np.float32)
     bg, gap = background_masks(layout, shape, r)
@@ -395,15 +363,6 @@ def measure_coupon(
     gap &= valid
     ff = fit_flat_field(Y, bg, gap, flat_degree)
     F = ff.evaluate().astype(np.float32)
-
-    # Material-white chromaticity, for a*/b* relative to the material itself.
-    xyz = rect @ color.M_RGB_TO_XYZ.T.astype(np.float32)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        bgY = xyz[..., 1][bg & ~gap] if (bg & ~gap).any() else xyz[..., 1][bg]
-        bgX = xyz[..., 0][bg & ~gap] if (bg & ~gap).any() else xyz[..., 0][bg]
-        bgZ = xyz[..., 2][bg & ~gap] if (bg & ~gap).any() else xyz[..., 2][bg]
-        xw = float(np.median(bgX / bgY))
-        zw = float(np.median(bgZ / bgY))
 
     # Clipping: fraction of saturated pixels within the coupon (any channel).
     clip_rect = cv2.warpPerspective(
@@ -413,7 +372,7 @@ def measure_coupon(
     clipped = float(clip_rect[valid].mean()) if valid.any() else 0.0
 
     res = CouponResult(
-        index=k, settings=dict(cp["settings"]), H=H, n_markers=0, reproj_rms_px=float("nan"), manual=False,
+        index=k, settings=dict(cp["settings"]), H=H, n_markers=0, reproj_rms_px=float("nan"),
         qr=qr, qr_hash_ok=qr_ok, flat=ff, clipped_frac=clipped, px_per_mm_photo=ppm_photo,
     )
 
@@ -428,36 +387,13 @@ def measure_coupon(
         n = int(ok.sum())
         row = {"patch_id": p["id"], "level": p["level"], "x_mm": p["center_mm"][0], "y_mm": p["center_mm"][1], "n_px": n}
         if n < 10:
-            row.update(L=float("nan"), a=float("nan"), b=float("nan"), L_mad=float("nan"))
+            row.update(L=float("nan"), L_mad=float("nan"))
         else:
-            f = F[sl][ok]
-            rel = np.column_stack([xyz[sl][ok][:, 0] / (f * xw), Y[sl][ok] / f, xyz[sl][ok][:, 2] / (f * zw)])
-            Lpx = color.y_to_lstar(np.clip(rel[:, 1], 0, None))
-            med = np.median(rel, axis=0)
-            lab = color.xyz_to_lab(med, white=np.ones(3))
-            row.update(
-                L=float(np.median(Lpx)),
-                a=float(lab[1]),
-                b=float(lab[2]),
-                L_mad=float(1.4826 * np.median(np.abs(Lpx - np.median(Lpx)))),
-            )
+            Lpx = color.y_to_lstar(np.clip(Y[sl][ok] / F[sl][ok], 0, None))
+            med = float(np.median(Lpx))
+            row.update(L=med, L_mad=float(1.4826 * np.median(np.abs(Lpx - med))))
         res.patches.append(row)
-
-    if keep_debug:
-        corrected = np.clip(rect / F[..., None] * 0.9, 0, 1)
-        res.rect_srgb = (color.linear_to_srgb(corrected) * 255).astype(np.uint8)
-        res.bg_mask = bg
     return res
-
-
-def _settings_from(res: CouponResult) -> dict:
-    """Layout settings, filled in from the QR where the layout is blank."""
-    s = dict(res.settings)
-    if res.qr and res.qr_hash_ok:
-        for key in ("speed_mm_s", "power_pct", "lines_per_cm"):
-            if s.get(key) is None and res.qr.get(key) is not None:
-                s[key] = res.qr[key]
-    return s
 
 
 def _check(res: CouponResult, layout: dict) -> None:
@@ -467,8 +403,9 @@ def _check(res: CouponResult, layout: dict) -> None:
             f"QR says layout {res.qr.get('layout_hash')} coupon {res.qr.get('index')}, "
             f"but the layout file is {layout['layout_hash']}: wrong layout file?"
         )
-    if res.reproj_rms_px > 2.0:
-        w.append(f"marker reprojection error {res.reproj_rms_px:.1f} px: lens distortion or a warped coupon?")
+    reproj_mm = res.reproj_rms_px / max(res.px_per_mm_photo, 1e-9)  # resolution-independent
+    if reproj_mm > 0.25:
+        w.append(f"markers disagree by {reproj_mm:.2f} mm (RMS): lens distortion or a warped coupon?")
     if res.clipped_frac > 0.002:
         w.append(f"{100 * res.clipped_frac:.1f}% of pixels are clipped: lower the exposure")
     if res.gap_dL < -0.75:
@@ -495,8 +432,6 @@ def measure_image(
     sample_frac: float = 0.55,
     flat_degree: int = 2,
     coupons: list[int] | None = None,
-    manual: bool = False,
-    keep_debug: bool = False,
 ) -> tuple[list[CouponResult], dict[int, np.ndarray]]:
     """Measure every coupon of ``layout`` that is visible in ``img``."""
     img_u8 = to_uint8(img)
@@ -509,19 +444,11 @@ def measure_image(
     for k in wanted:
         coupon_by_index(layout, k)  # raises if absent
         found = coupon_homography(markers, layout, k)
-        used_manual = False
         if found is None:
-            if not manual:
-                continue
-            H = manual_homography(img_u8, layout, k)
-            if H is None:
-                continue
-            found, used_manual = (H, 0, float("nan")), True
+            continue
         H, n_mk, rms = found
-        res = measure_coupon(lin, clip_mask, layout, k, H, r=r, sample_frac=sample_frac,
-                             flat_degree=flat_degree, keep_debug=keep_debug)
-        res.n_markers, res.reproj_rms_px, res.manual = n_mk, rms, used_manual
-        res.settings = _settings_from(res)
+        res = measure_coupon(lin, clip_mask, layout, k, H, r=r, sample_frac=sample_frac, flat_degree=flat_degree)
+        res.n_markers, res.reproj_rms_px = n_mk, rms
         _check(res, layout)
         results.append(res)
     return results, markers
@@ -532,9 +459,9 @@ def measure_image(
 # --------------------------------------------------------------------------
 
 PATCH_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "patch_id", "level",
-                "L", "a", "b", "L_mad", "n_px", "x_mm", "y_mm"]
+                "L", "L_mad", "n_px", "x_mm", "y_mm"]
 LEVEL_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "level",
-                "L", "L_sd", "L_mad", "a", "b", "n_patches"]
+                "L", "L_sd", "L_mad", "n_patches"]
 
 
 def _fmt(v):
@@ -560,8 +487,6 @@ def per_level(res: CouponResult) -> list[dict]:
                 "L": float(L.mean()),
                 "L_sd": float(L.std(ddof=1)) if len(L) > 1 else float("nan"),
                 "L_mad": float(np.sqrt(np.mean([p["L_mad"] ** 2 for p in ps]))),
-                "a": float(np.mean([p["a"] for p in ps])),
-                "b": float(np.mean([p["b"] for p in ps])),
                 "n_patches": len(ps),
             }
         )
@@ -597,8 +522,7 @@ def write_results(results: list[CouponResult], layout: dict, out: Path, image_pa
                 "index": r.index,
                 "settings": r.settings,
                 "markers_used": r.n_markers,
-                "manual": r.manual,
-                "reprojection_rms_px": None if not np.isfinite(r.reproj_rms_px) else round(r.reproj_rms_px, 3),
+                "reprojection_rms_px": round(r.reproj_rms_px, 3),
                 "photo_px_per_mm": round(r.px_per_mm_photo, 2),
                 "qr": r.qr,
                 "qr_layout_match": r.qr_hash_ok,
@@ -622,8 +546,8 @@ def write_results(results: list[CouponResult], layout: dict, out: Path, image_pa
 
 
 def write_debug(path: Path, img: np.ndarray, layout: dict, results: list[CouponResult],
-                markers: dict[int, np.ndarray], r: float, sample_frac: float) -> list[str]:
-    """Overview of the photo + one rectified, flat-corrected panel per coupon."""
+                markers: dict[int, np.ndarray], sample_frac: float = 0.55) -> str:
+    """The photo with detected markers, coupon outlines and sample boxes drawn on."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     over = cv2.cvtColor(to_uint8(img), cv2.COLOR_RGB2BGR).copy()
@@ -649,35 +573,14 @@ def write_debug(path: Path, img: np.ndarray, layout: dict, results: list[CouponR
         cv2.putText(over, tag, tuple(org), cv2.FONT_HERSHEY_SIMPLEX, 1.0 * sc, (255, 0, 255), th + 1)
     over = cv2.resize(over, (int(over.shape[1] / sc), int(over.shape[0] / sc)), interpolation=cv2.INTER_AREA)
     cv2.imwrite(str(path), over)
-    written = [str(path)]
-
-    for res in results:
-        if res.rect_srgb is None:
-            continue
-        pan = cv2.cvtColor(res.rect_srgb, cv2.COLOR_RGB2BGR).copy()
-        tint = pan.copy()
-        tint[res.bg_mask] = (0.6 * tint[res.bg_mask] + 0.4 * np.array([255, 160, 60])).astype(np.uint8)
-        pan = tint
-        for p, m in zip(geom["patches"], res.patches):
-            x, y, w, h = p["rect"]
-            cx, cy = x + w / 2, y + h / 2
-            p0 = (int((cx - half * w) * r), int((cy - half * h) * r))
-            p1 = (int((cx + half * w) * r), int((cy + half * h) * r))
-            cv2.rectangle(pan, p0, p1, (0, 0, 255), 2)
-            txt = f"{p['level']}:{m['L']:.0f}" if np.isfinite(m["L"]) else f"{p['level']}:--"
-            cv2.putText(pan, txt, (int(x * r) + 2, int((y + h) * r) + int(0.9 * r)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.03 * r, (0, 0, 0), 1, cv2.LINE_AA)
-        f = path.with_name(f"{path.stem}_c{res.index}{path.suffix}")
-        cv2.imwrite(str(f), pan)
-        written.append(str(f))
-    return written
+    return str(path)
 
 
 def run(image: Path, layout_path: Path, out: Path, debug: Path | None = None, **kw):
     layout = load_layout(layout_path)
     img = load_image(image)
-    results, markers = measure_image(img, layout, keep_debug=debug is not None, **kw)
+    results, markers = measure_image(img, layout, **kw)
     paths = write_results(results, layout, out, str(image))
     if debug is not None:
-        paths["debug"] = write_debug(debug, img, layout, results, markers, kw.get("r", 20.0), kw.get("sample_frac", 0.55))
+        paths["debug"] = write_debug(debug, img, layout, results, markers, kw.get("sample_frac", 0.55))
     return results, markers, paths

@@ -18,7 +18,7 @@ Schema (``schema_version`` 1)::
       "zones": {"saturation_g": [a, b] | null, "dead_zone_g": [a, b] | null},
       "usable_range": {"L_min", "L_max", "g_min", "g_max", "dL", "clipped"},
       "noise": {"repeat_sd_L", "plateau_tol_L"},
-      "fit_quality": {"rmse_L", "max_abs_resid_L", "parametric": {...} | null},
+      "fit_quality": {"rmse_L", "max_abs_resid_L", "tones"},
       "lut": {"description": "...", "values": [256 floats]},
       "warnings": [...]
     }
@@ -95,7 +95,7 @@ def profile_from_fit(fit: CurveFit, metadata: dict | None = None) -> dict:
         "fit_quality": {
             "rmse_L": _r(fit.rmse),
             "max_abs_resid_L": _r(fit.max_resid),
-            "parametric": {k: _r(v, 6) for k, v in fit.parametric.items()} if fit.parametric else None,
+            "tones": _r(fit.tones(), 2),
         },
         "lut": {"description": LUT_DESCRIPTION, "values": _r(fit.lut, 3)},
         "warnings": list(fit.warnings),

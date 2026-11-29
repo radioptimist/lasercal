@@ -74,9 +74,22 @@ def test_rendered_sheet_markers_and_qr_decode(tmp_path):
     crop = img[40 + int(oy * 8) : 40 + int((oy + H) * 8), 40 + int(ox * 8) : 40 + int((ox + W) * 8)]
     text, _, _ = cv2.QRCodeDetector().detectAndDecode(crop)
     info = parse_qr_payload(text)
-    assert info["index"] == 3
-    assert info["speed_mm_s"] == 300 and info["power_pct"] == 80 and info["lines_per_cm"] == 100
-    assert info["layout_hash"] == layout["layout_hash"]
+    assert info["index"] == 3 and info["layout_hash"] == layout["layout_hash"]
+    assert layout["coupons"][3]["settings"] == {"speed_mm_s": 300, "power_pct": 80, "lines_per_cm": 100}
+
+
+def test_sweep_over_speed_and_lines_per_cm():
+    layout = build_layout(TargetSpec(speeds_mm_s=[100, 200, 400], powers_pct=[60], lines_per_cm=[80, 140]))
+    settings = [(c["settings"]["speed_mm_s"], c["settings"]["lines_per_cm"]) for c in layout["coupons"]]
+    assert settings == [(100, 80), (200, 80), (400, 80), (100, 140), (200, 140), (400, 140)]
+    W, H = layout["coupon"]["size_mm"]
+    assert layout["sheet_size_mm"][0] == pytest.approx(3 * W + 2 * layout["spec"]["sheet_gap_mm"])
+    assert layout["sheet_size_mm"][1] == pytest.approx(2 * H + layout["spec"]["sheet_gap_mm"])
+
+
+def test_default_coupon_is_compact():
+    W, H = build_layout(TargetSpec())["coupon"]["size_mm"]
+    assert W * H < 3500  # mm^2; the original 32-level, 8 mm design was ~11,500
 
 
 def test_svg_is_valid_and_mm_sized(tmp_path):

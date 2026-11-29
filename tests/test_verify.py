@@ -9,7 +9,7 @@ from lasercal.measure import measure_image
 from lasercal.profile import profile_from_fit
 from lasercal.simulate import get_camera, get_material, simulate
 from lasercal.target import TargetSpec, build_layout, patch_levels, render_patch_bitmap
-from lasercal.verify import analyse_wedge, make_verify_target, refine_profile, wedge_values
+from lasercal.verify import analyse_wedge, make_verify_target, wedge_values
 
 SPEED, POWER, LPC = 200, 60, 100
 CAM = dict(width_px=2000, height_px=1500)
@@ -67,22 +67,14 @@ def test_calibrated_material_passes(tmp_path):
     assert rep.max_abs < 1.0 and rep.r2 > 0.999 and abs(rep.slope - 1) < 0.02
 
 
-def test_drifted_material_fails_then_refine_fixes_it(tmp_path):
+def test_drifted_material_fails(tmp_path):
     original = get_material("basswood")
     drifted = get_material("basswood", E0=original.E0 * 1.3)  # a less sensitive board
     prof = calibrated_profile(original)
     layout = make_verify_target(prof, tmp_path / "v.svg", steps=12)
     rep = check(layout, drifted, seed=2)
     assert not rep.passed and rep.max_abs > 6
-    assert rep.slope < 0.95 and rep.diagnosis
-
-    refined = refine_profile(prof, rep)
-    assert refined["metadata"]["refinement"]["iteration"] == 1
-    assert refined["usable_range"]["L_min"] > prof["usable_range"]["L_min"] + 1  # can't get as dark any more
-    layout2 = make_verify_target(refined, tmp_path / "v2.svg", steps=12)
-    rep2 = check(layout2, drifted, seed=3)
-    assert rep2.passed, rep2.summary()
-    assert rep2.max_abs < 1.5
+    assert rep.slope < 0.95 and "range scaled" in rep.diagnosis[0]
 
 
 def test_offset_and_shape_diagnosis():
@@ -115,8 +107,7 @@ def test_cli_make_and_check(tmp_path):
     assert main(["simulate", "--layout", str(tmp_path / "v.layout.json"), "--out", str(tmp_path / "photo.png"),
                  "--capture", "scan"]) == 0
     assert main(["verify", "check", "--image", str(tmp_path / "photo.png"), "--layout",
-                 str(tmp_path / "v.layout.json"), "--out", str(tmp_path / "rep.png"),
-                 "--refine", str(tmp_path / "refined.json")]) == 0
+                 str(tmp_path / "v.layout.json"), "--out", str(tmp_path / "rep.png")]) == 0
     summary = json.loads((tmp_path / "rep.json").read_text())["summary"]
     assert summary["passed"] is True
-    assert (tmp_path / "rep.png").exists() and (tmp_path / "refined.json").exists()
+    assert (tmp_path / "rep.png").exists()

@@ -5,7 +5,6 @@ from PIL import Image
 from lasercal import color
 from lasercal.apply import (
     ToneOptions,
-    apply_profile,
     correct,
     load_luminance,
     output_size_px,

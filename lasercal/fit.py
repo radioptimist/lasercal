@@ -55,20 +55,16 @@ The LUT maps *desired normalised lightness* ``t = i/255`` to the XCS gray
 white for wood) maps to exactly g = 255, not to the threshold edge, so the
 tube never fires erratically in highlights.
 
-7. Physical model (diagnostic)
-------------------------------
-With ``u = 1 - g/255`` the commanded power fraction, and laser output
-rising linearly above threshold::
+7. Distinguishable tones
+------------------------
+One number for "how much dynamic range does this setting give": the usable
+range divided by the smallest step that is both visible and real::
 
-    D(u) = 1 - exp(-(max(0, u - u_th) / u0)^k)     burn fraction
-    Y(u) = Yw (1 - B D(u))                          relative luminance
-    L(u) = L*(Y(u))
+    step  = max(JND, 2 sigma)        JND = 2.3 L* (just-noticeable difference)
+    tones = 1 + (L_max - L_min) / step
 
-``u_th`` is the firing threshold (as a fraction of the job power), ``u0`` the
-characteristic excess drive, ``k`` the steepness and ``B`` the burn depth
-(negative for lightening materials). The fit is nonlinear least squares,
-multi-started over ``u_th``. Comparing ``u0 * power`` across speeds tests
-whether burns depend only on energy density.
+On grainy material the repeat noise ``sigma`` sets the step, so tones the
+material cannot hold reliably are not counted.
 """
 
 from __future__ import annotations
@@ -80,11 +76,10 @@ from pathlib import Path
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
-from scipy.optimize import least_squares
 
-from . import color
 
 G_DENSE = np.linspace(0, 255, 255 * 8 + 1)
+JND = 2.3  # just-noticeable difference in L*
 
 
 # --------------------------------------------------------------------------
@@ -115,47 +110,6 @@ def _merge(blocks, idx):
     w = sum(b[3] for b in sel)
     v = sum(b[2] * b[3] for b in sel) / w
     return (sel[0][0], sel[-1][1], v, w)
-
-
-def parametric_model(g, Yw, B, u_th, u0, k):
-    u = 1.0 - np.asarray(g, float) / 255.0
-    x = np.clip(u - u_th, 0.0, None) / u0
-    D = 1.0 - np.exp(-np.power(x, k))
-    return color.y_to_lstar(np.clip(Yw * (1.0 - B * D), 1e-6, None))
-
-
-def fit_parametric(g: np.ndarray, L: np.ndarray, w: np.ndarray) -> dict | None:
-    """Threshold-linear + Weibull burn model (see module docstring, section 7)."""
-    Ywh = color.lstar_to_y(L[np.argmax(g)])
-    Yd = color.lstar_to_y(L[np.argmin(g)])
-    B0 = 1.0 - Yd / max(Ywh, 1e-6)
-    B0 = B0 if abs(B0) > 1e-3 else 0.5
-    sw = np.sqrt(w)
-    lo, hi = np.array([0.5, -10.0, 0.0, 1e-3, 0.3]), np.array([1.5, 0.999, 0.99, 50.0, 10.0])
-
-    def resid(p):
-        return sw * (parametric_model(g, *p) - L)
-
-    best = None
-    for u_th0 in (0.0, 0.1, 0.25, 0.4, 0.6, 0.8):
-        for u00 in (0.1, 0.5):
-            x0 = np.clip([Ywh, B0, u_th0, u00, 1.5], lo + 1e-6, hi - 1e-6)
-            try:
-                r = least_squares(resid, x0, bounds=(lo, hi), max_nfev=500)
-            except ValueError:
-                continue
-            cost = float(np.sum(r.fun**2))
-            if best is None or cost < best[0]:
-                best = (cost, r.x)
-    if best is None:
-        return None
-    Yw, B, u_th, u0, k = best[1]
-    pred = parametric_model(g, Yw, B, u_th, u0, k)
-    return {
-        "Yw": float(Yw), "B": float(B), "u_th": float(u_th), "u0": float(u0), "k": float(k),
-        "g_threshold": float(255 * (1 - u_th)),
-        "rmse": float(np.sqrt(np.average((pred - L) ** 2, weights=w))),
-    }
 
 
 # --------------------------------------------------------------------------
@@ -189,7 +143,6 @@ class CurveFit:
     lut: np.ndarray
     rmse: float
     max_resid: float
-    parametric: dict | None
     warnings: list[str] = field(default_factory=list)
 
     def forward(self, g) -> np.ndarray:
@@ -210,6 +163,10 @@ class CurveFit:
     @property
     def dL(self) -> float:
         return self.L_max - self.L_min
+
+    def tones(self, jnd: float = JND) -> float:
+        """Distinguishable tones in the usable range (module docstring, section 7)."""
+        return 1.0 + self.dL / max(jnd, 2.0 * self.sigma)
 
 
 def inverse_from_curve(g, L, direction, g_lo, g_hi, L_target) -> np.ndarray:
@@ -301,7 +258,7 @@ def fit_curve(
         coupon=coupon, settings=dict(settings or {}), direction=s, levels=levels, L_mean=mean, L_sd=sd, n=n,
         patch_g=g, patch_L=L, sigma=sigma, tol=float(tol), iso=iso, knots_g=kg, knots_L=s * kz,
         g_lo=g_lo, g_hi=g_hi, saturation=saturation, dead_zone=dead_zone, L_min=0.0, L_max=0.0,
-        clipped={}, lut=np.zeros(256), rmse=0.0, max_resid=0.0, parametric=None, warnings=warnings,
+        clipped={}, lut=np.zeros(256), rmse=0.0, max_resid=0.0, warnings=warnings,
     )
 
     L_lo, L_hi = float(fit.forward(g_lo)), float(fit.forward(g_hi))
@@ -347,13 +304,12 @@ def fit_curve(
 
     steps = np.abs(np.diff(mean))
     j = int(np.argmax(steps))
-    if steps[j] > 15.0:
+    if steps[j] > 20.0:  # a genuine jump, not just a steep stretch between levels
         warnings.append(
             f"lightness jumps {steps[j]:.0f} L* between g = {levels[j]:.0f} and {levels[j + 1]:.0f}: "
             "the curve is poorly sampled there; use more --levels or less power"
         )
 
-    fit.parametric = fit_parametric(g, L, np.ones_like(g))
     return fit
 
 

@@ -29,7 +29,7 @@ def cmd_target(a: argparse.Namespace) -> int:
         px_per_mm=a.px_per_mm,
         speeds_mm_s=_floats(a.speeds) if a.speeds else [None],
         powers_pct=_floats(a.powers) if a.powers else [None],
-        lines_per_cm=a.lines_per_cm,
+        lines_per_cm=_floats(a.lines_per_cm) if a.lines_per_cm else [None],
     )
     layout = write_target(spec, Path(a.out))
     sw, sh = layout["sheet_size_mm"]
@@ -41,7 +41,7 @@ def cmd_target(a: argparse.Namespace) -> int:
     print(f"Sheet size: {sw:g} x {sh:g} mm   (each coupon {cw:g} x {ch:g} mm)")
     print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
     if n > 1 or layout["coupons"][0]["settings"]["speed_mm_s"] is not None:
-        print("Assign each coupon's patch image these Grayscale settings:")
+        print("Set each coupon's patch image (patches-N) to Grayscale with these settings:")
         for cp in layout["coupons"]:
             print(f"  {coupon_label(cp)}")
     return 0
@@ -68,7 +68,7 @@ def cmd_simulate(a: argparse.Namespace) -> int:
     for c in truth["coupons"]:
         L = c["L_true"]
         print(
-            f"  #{c['index']:<3} {c['speed_mm_s']:g} mm/s {c['power_pct']:g}%:  "
+            f"  #{c['index']:<3} {c['speed_mm_s']:g} mm/s {c['power_pct']:g}% {c['lines_per_cm']:g} L/cm:  "
             f"{L[0]:5.1f} / {L[128]:5.1f} / {L[255]:5.1f}"
         )
     return 0
@@ -86,25 +86,21 @@ def cmd_measure(a: argparse.Namespace) -> int:
         sample_frac=a.sample_frac,
         flat_degree=a.flat_degree,
         coupons=[int(x) for x in a.coupons.split(",")] if a.coupons else None,
-        manual=a.manual,
     )
     print(f"Detected {len(markers)} marker(s); measured {len(results)} coupon(s).")
     for r in results:
-        s = r.settings
-        how = "manual" if r.manual else f"{r.n_markers}/4 markers, reproj {r.reproj_rms_px:.2f} px"
         qr = "QR ok" if r.qr_hash_ok else ("QR MISMATCH" if r.qr else "no QR")
         Ls = [p["L"] for p in r.patches if p["L"] == p["L"]]
         rng = f"L* {min(Ls):.1f}..{max(Ls):.1f}" if Ls else "no patches"
-        spd = f"{s['speed_mm_s']:g} mm/s" if s.get("speed_mm_s") is not None else "speed ?"
-        pwr = f"{s['power_pct']:g}%" if s.get("power_pct") is not None else "power ?"
-        print(f"  #{r.index:<3} {spd:>10} {pwr:>5}  {how}, {qr}, {rng}, "
+        print(f"  #{r.index:<3} {_settings_str(r.settings):<24} {r.n_markers}/4 markers, {qr}, {rng}, "
               f"{r.px_per_mm_photo:.1f} px/mm, gap-margin {r.gap_dL:+.2f} L*")
         for w in r.warnings:
             print(f"       WARNING: {w}")
     if not results:
-        print("No coupons found. Check the layout file, or rerun with --manual to click the markers.")
+        print("No coupons found. Check the layout file, and the markers in a --debug overlay.")
         return 1
-    print("Wrote " + "\n      ".join([paths["patches"], paths["levels"], paths["summary"]] + paths.get("debug", [])))
+    print("Wrote " + "\n      ".join([paths["patches"], paths["levels"], paths["summary"]]
+                                   + ([paths["debug"]] if "debug" in paths else [])))
     return 0
 
 
@@ -146,18 +142,15 @@ def cmd_fit(a: argparse.Namespace) -> int:
         save_profile(profile_from_fit(fit, {**base_md, "coupon": k}), path)
         if not a.no_plot:
             plot_fit(fit, path.with_suffix(".png"))
-        p = fit.parametric or {}
         rows.append({
             "coupon": k, **{kk: settings.get(kk) for kk in ("speed_mm_s", "power_pct", "lines_per_cm")},
             "direction": "darkens" if fit.direction > 0 else "lightens",
             "L_min": round(fit.L_min, 2), "L_max": round(fit.L_max, 2), "dL": round(fit.dL, 2),
             "g_min": round(fit.g_lo, 1), "g_max": round(fit.g_hi, 1),
-            "repeat_sd_L": round(fit.sigma, 3), "rmse_L": round(fit.rmse, 3),
-            "g_threshold": round(p["g_threshold"], 1) if p else None,
-            "u0": round(p["u0"], 4) if p else None, "k": round(p["k"], 3) if p else None,
+            "tones": round(fit.tones(), 1), "repeat_sd_L": round(fit.sigma, 3), "rmse_L": round(fit.rmse, 3),
             "profile": str(path),
         })
-        print(f"  #{k:<3} {_settings_str(settings):<28} usable ΔL* {fit.dL:5.1f}  "
+        print(f"  #{k:<3} {_settings_str(settings):<24} {fit.tones():4.0f} tones  usable ΔL* {fit.dL:5.1f}  "
               f"(L* {fit.L_min:5.1f}..{fit.L_max:5.1f}, g {fit.g_lo:3.0f}..{fit.g_hi:3.0f})  -> {path}")
         for w in fit.warnings:
             print(f"       WARNING: {w}")
@@ -172,7 +165,7 @@ def cmd_fit(a: argparse.Namespace) -> int:
         print(f"Wrote {sp}")
         if not a.no_plot:
             fp = Path(f"{stem}_family.png")
-            plot_family(fits, fp, title=f"Tone curves by speed and power{': ' + a.material if a.material else ''}")
+            plot_family(fits, fp, title=f"Tone curves by speed{': ' + a.material if a.material else ''}")
             print(f"Wrote {fp}")
     return 0
 
@@ -198,7 +191,7 @@ def cmd_apply(a: argparse.Namespace) -> int:
     print(f"Tones mapped into L* {ur['L_min']:.1f}..{ur['L_max']:.1f} (gray {ur['g_min']:.0f}..{ur['g_max']:.0f}).")
     print("In XCS:")
     print(f"  size      {res.width_mm:.2f} x {res.height_mm:.2f} mm  (type it in; don't rely on DPI)")
-    print(f"  mode      Grayscale; brightness/contrast/sharpness at neutral (as during calibration)")
+    print("  mode      Grayscale; brightness/contrast/sharpness at neutral (as during calibration)")
     print(f"  settings  {_settings_str(md)}"
           + (f", {md['passes']} pass(es)" if md.get("passes") else "")
           + (f"  [material: {md['material']}]" if md.get("material") else ""))
@@ -206,37 +199,6 @@ def cmd_apply(a: argparse.Namespace) -> int:
     if lpc and abs(res.px_per_mm - lpc / 10) > 1e-6:
         print(f"  NOTE: image is {res.px_per_mm:g} px/mm but the profile used {lpc:g} lines/cm "
               f"({lpc / 10:g} px/mm); XCS will resample.")
-    return 0
-
-
-def cmd_tradeoff(a: argparse.Namespace) -> int:
-    from .plots import plot_tradeoff
-    from .tradeoff import JobModel, analyse, load_profiles, write_csv
-
-    job = JobModel(a.job_width_mm, a.job_height_mm, a.overscan_mm, a.accel)
-    t = analyse(load_profiles(a.profiles), job, a.jnd)
-    rec = t.recommend(a.min_fraction)
-    out = Path(a.out)
-    csv_path = out.with_suffix(".csv")
-    write_csv(t, csv_path)
-    plot_tradeoff(t, out, title=f"Tonal range vs engrave time{': ' + a.title if a.title else ''}", recommend=rec)
-
-    print(f"Reference job {job.width_mm:g} x {job.height_mm:g} mm. Tones use step = max({a.jnd:g} L*, 2σ).")
-    print(f"  {'setting':<20} {'ΔL*':>6} {'σ':>5} {'tones':>6} {'time':>8}  pareto")
-    for s in sorted(t.settings, key=lambda s: s.seconds):
-        print(f"  {s.label:<20} {s.dL:6.1f} {s.sigma:5.2f} {s.tones:6.1f} {s.seconds / 60:7.1f}m  "
-              f"{'*' if s.pareto else ''}")
-    best = max(t.settings, key=lambda s: s.tones)
-    print(f"Most tones: {best.label} ({best.tones:.0f} tones, {best.seconds / 60:.1f} min).")
-    print(f"Suggested:  {rec.label} ({rec.tones:.0f} tones = {100 * rec.tones / best.tones:.0f}% of best, "
-          f"{rec.seconds / 60:.1f} min = {best.seconds / rec.seconds:.1f}x faster)  -> {rec.path}")
-    if t.beta is not None:
-        se = f" ± {t.beta_se:.3f}" if t.beta_se is not None else ""
-        print(f"Energy law: X0 ∝ v^-β with β = {t.beta:.3f}{se} "
-              "(0 = burn depends only on energy density; > 0 = slow passes lose heat).")
-    for n in t.notes:
-        print(f"Note: {n}")
-    print(f"Wrote {out}\n      {csv_path}")
     return 0
 
 
@@ -262,16 +224,15 @@ def cmd_verify_check(a: argparse.Namespace) -> int:
 
     from .measure import load_image, measure_image, write_debug
     from .plots import plot_verify
-    from .profile import save_profile
     from .target import load_layout
-    from .verify import analyse_wedge, refine_profile
+    from .verify import analyse_wedge
 
     layout = load_layout(Path(a.layout))
     if "verify" not in layout:
         print(f"{a.layout} is not a verification layout (make one with 'lasercal verify make')")
         return 2
     img = load_image(Path(a.image))
-    results, markers = measure_image(img, layout, keep_debug=a.debug is not None)
+    results, markers = measure_image(img, layout)
     if not results:
         print("Verification coupon not found in the image.")
         return 1
@@ -279,7 +240,7 @@ def cmd_verify_check(a: argparse.Namespace) -> int:
     for w in res.warnings:
         print(f"WARNING: {w}")
     if a.debug:
-        write_debug(Path(a.debug), img, layout, results, markers, 20.0, 0.55)
+        write_debug(Path(a.debug), img, layout, results, markers)
     rep = analyse_wedge(res.patches, layout, a.jnd)
     out = Path(a.out)
     plot_verify(rep, out)
@@ -293,12 +254,6 @@ def cmd_verify_check(a: argparse.Namespace) -> int:
     for d in rep.diagnosis:
         print(f"  -> {d}")
     print(f"Wrote {out}\n      {out.with_suffix('.json')}")
-    if a.refine:
-        new = refine_profile(layout["verify"]["profile"], rep, note=f"from {a.image}")
-        save_profile(new, Path(a.refine))
-        ur = new["usable_range"]
-        print(f"Refined profile -> {a.refine}  (usable L* {ur['L_min']:.1f}..{ur['L_max']:.1f}). "
-              "Verify it with a fresh 'verify make' + 'verify check'.")
     return 0
 
 
@@ -320,17 +275,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("target", help="generate a calibration coupon sheet (SVG + PNG + layout JSON)")
     t.add_argument("--out", default="target.svg", help="output path; .svg/.png/.layout.json are written")
-    t.add_argument("--levels", type=int, default=32, help="number of gray levels spanning 0..255")
+    t.add_argument("--levels", type=int, default=20, help="number of gray levels spanning 0..255")
     t.add_argument("--repeats", type=int, default=2, help="copies of each level per coupon")
-    t.add_argument("--patch-mm", type=float, default=8.0)
-    t.add_argument("--gap-mm", type=float, default=3.0)
-    t.add_argument("--marker-mm", type=float, default=10.0)
-    t.add_argument("--quiet-mm", type=float, default=3.0, help="white margin around markers and grid")
+    t.add_argument("--patch-mm", type=float, default=5.0)
+    t.add_argument("--gap-mm", type=float, default=2.0)
+    t.add_argument("--marker-mm", type=float, default=7.0)
+    t.add_argument("--quiet-mm", type=float, default=2.0, help="white margin around markers and grid")
     t.add_argument("--px-per-mm", type=float, default=10.0, help="bitmap resolution (10 px/mm = 254 DPI)")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--speeds", help="comma list of speeds (mm/s): one coupon column per speed")
     t.add_argument("--powers", help="comma list of powers (%%): one coupon row per power")
-    t.add_argument("--lines-per-cm", type=float, help="the lines/cm you will use in XCS (recorded)")
+    t.add_argument("--lines-per-cm", help="comma list of lines/cm: one coupon row per value (per power)")
     t.add_argument("--no-qr", action="store_true", help="omit the QR code")
     t.add_argument("--no-label", action="store_true", help="omit the settings label")
     t.set_defaults(func=cmd_target)
@@ -356,9 +311,8 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--image", required=True, help="photo or scan (JPEG/PNG/TIFF, 8 or 16 bit)")
     m.add_argument("--layout", required=True, help="the .layout.json written by 'lasercal target'")
     m.add_argument("--out", default="meas.csv", help="per-patch CSV; also writes <stem>_levels.csv and <stem>.json")
-    m.add_argument("--debug", help="write overlay images here (overview + one panel per coupon)")
+    m.add_argument("--debug", help="write an overlay image here (detected markers and sample boxes)")
     m.add_argument("--coupons", help="comma list of coupon indices to measure (default: all found)")
-    m.add_argument("--manual", action="store_true", help="click marker centres for coupons not auto-detected")
     m.add_argument("--rect-px-per-mm", type=float, default=20.0, help="rectification resolution")
     m.add_argument("--sample-frac", type=float, default=0.55, help="central fraction of each patch to sample")
     m.add_argument("--flat-degree", type=int, default=2, help="polynomial degree of the lighting model")
@@ -402,19 +356,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--preview", help="write a before/after prediction image here")
     p.set_defaults(func=cmd_apply)
 
-    o = sub.add_parser("tradeoff", help="compare a speed x power sweep: tonal range vs engrave time")
-    o.add_argument("--profiles", nargs="+", required=True, help="profile JSONs from 'lasercal fit' (one per setting)")
-    o.add_argument("--out", default="tradeoff.png", help="plot; a .csv with the same stem is also written")
-    o.add_argument("--job-width-mm", type=float, default=100.0, help="reference job width for time estimates")
-    o.add_argument("--job-height-mm", type=float, default=100.0, help="reference job height")
-    o.add_argument("--overscan-mm", type=float, default=2.0, help="extra travel per line end")
-    o.add_argument("--accel", type=float, help="head acceleration mm/s^2 (replaces --overscan-mm)")
-    o.add_argument("--jnd", type=float, default=2.3, help="smallest visible L* step")
-    o.add_argument("--min-fraction", type=float, default=0.9,
-                   help="suggest the fastest setting with at least this fraction of the best tone count")
-    o.add_argument("--title", help="e.g. the material name")
-    o.set_defaults(func=cmd_tradeoff)
-
     v = sub.add_parser("verify", help="check a profile on real material with a corrected step wedge")
     vs = v.add_subparsers(dest="verify_cmd", required=True)
     vm = vs.add_parser("make", help="make a verification coupon (SVG/PNG/layout) from a profile")
@@ -423,8 +364,8 @@ def build_parser() -> argparse.ArgumentParser:
     vm.add_argument("--steps", type=int, default=16, help="number of evenly spaced desired tones")
     vm.add_argument("--repeats", type=int, default=2)
     vm.add_argument("--index", type=int, default=60, help="coupon index (marker IDs 4*index..4*index+3)")
-    vm.add_argument("--patch-mm", type=float, default=8.0)
-    vm.add_argument("--gap-mm", type=float, default=3.0)
+    vm.add_argument("--patch-mm", type=float, default=5.0)
+    vm.add_argument("--gap-mm", type=float, default=2.0)
     vm.add_argument("--px-per-mm", type=float, help="default: profile lines/cm / 10")
     vm.add_argument("--seed", type=int, default=0)
     vm.set_defaults(func=cmd_verify_make)
@@ -432,8 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     vc.add_argument("--image", required=True)
     vc.add_argument("--layout", required=True, help="the .layout.json written by 'verify make'")
     vc.add_argument("--out", default="verify_report.png", help="report plot; a .json summary is written beside it")
-    vc.add_argument("--refine", help="also write a refined profile here")
-    vc.add_argument("--debug", help="measurement overlay images")
+    vc.add_argument("--debug", help="measurement overlay image")
     vc.add_argument("--jnd", type=float, default=2.3, help="smallest visible L* step (tolerance floor)")
     vc.set_defaults(func=cmd_verify_check)
     return ap

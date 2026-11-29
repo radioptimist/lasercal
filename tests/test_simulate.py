@@ -16,7 +16,10 @@ from lasercal.target import TargetSpec, build_layout
 
 @pytest.fixture(scope="module")
 def layout():
-    return build_layout(TargetSpec(levels=16, repeats=2, speeds_mm_s=[150, 400], powers_pct=[50]))
+    # Large patches: this test checks the simulator itself with a crude point
+    # sampler, so keep tube-lag edge effects (0.4 mm at 400 mm/s) well away.
+    return build_layout(TargetSpec(levels=16, repeats=2, patch_mm=8, gap_mm=3, marker_mm=10,
+                                   speeds_mm_s=[150, 400], powers_pct=[50]))
 
 
 def _apply_h(H, pts):

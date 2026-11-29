@@ -1,10 +1,11 @@
 import csv
 import json
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from lasercal import color
 from lasercal.measure import (
     background_masks,
     fit_flat_field,
@@ -122,10 +123,10 @@ def test_cli_outputs(layout, tmp_path):
     results, _, out = run(paths["image"], lp, tmp_path / "meas.csv", debug=tmp_path / "dbg.png")
     rows = list(csv.DictReader(open(out["patches"])))
     assert len(rows) == 2 * len(layout["coupon"]["patches"])
-    assert rows[0].keys() >= {"coupon", "speed_mm_s", "level", "L", "a", "b", "L_mad", "n_px"}
+    assert rows[0].keys() >= {"coupon", "speed_mm_s", "lines_per_cm", "level", "L", "L_mad", "n_px"}
     lv = list(csv.DictReader(open(out["levels"])))
     assert len(lv) == 2 * 16
     assert all(int(r["n_patches"]) >= 2 for r in lv)
     summ = json.loads(open(out["summary"]).read())
     assert summ["coupons"][0]["qr_layout_match"] is True
-    assert len(out["debug"]) == 3
+    assert Path(out["debug"]).exists()

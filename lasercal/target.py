@@ -56,7 +56,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 ARUCO_DICT_NAME = "DICT_4X4_250"
 ARUCO_DICT_ID = cv2.aruco.DICT_4X4_250
 MAX_COUPONS = 250 // 4
@@ -71,21 +71,21 @@ MAX_COUPONS = 250 // 4
 class TargetSpec:
     """Everything that determines the geometry of a coupon sheet."""
 
-    levels: int = 32
+    levels: int = 20
     repeats: int = 2
-    patch_mm: float = 8.0
-    gap_mm: float = 3.0
-    marker_mm: float = 10.0
-    quiet_mm: float = 3.0
-    qr_module_mm: float = 0.6
+    patch_mm: float = 5.0
+    gap_mm: float = 2.0
+    marker_mm: float = 7.0
+    quiet_mm: float = 2.0
+    qr_module_mm: float = 0.5
     qr: bool = True
     label: bool = True
     seed: int = 0
     px_per_mm: float = 10.0
-    sheet_gap_mm: float = 6.0
+    sheet_gap_mm: float = 4.0
     speeds_mm_s: list[float | None] = field(default_factory=lambda: [None])
     powers_pct: list[float | None] = field(default_factory=lambda: [None])
-    lines_per_cm: float | None = None
+    lines_per_cm: list[float | None] = field(default_factory=lambda: [None])
     #: Explicit gray values (may be fractional; rendered with TPDF dither).
     #: Overrides ``levels``. Used by verification coupons.
     values: list[float] | None = None
@@ -95,6 +95,15 @@ class TargetSpec:
     first_index: int = 0
     #: Text prepended to every coupon label, e.g. "VERIFY".
     title: str | None = None
+
+    def __post_init__(self) -> None:
+        # Accept a single value or a list for each swept setting.
+        for name in ("speeds_mm_s", "powers_pct", "lines_per_cm"):
+            v = getattr(self, name)
+            if v is None or not isinstance(v, (list, tuple)):
+                setattr(self, name, [v])
+            else:
+                setattr(self, name, list(v))
 
     def gray_values(self) -> np.ndarray:
         if self.values is not None:
@@ -112,7 +121,7 @@ class TargetSpec:
                 raise ValueError("t_values must match values")
         if self.repeats < 1:
             raise ValueError("repeats must be >= 1")
-        n = len(self.speeds_mm_s) * len(self.powers_pct)
+        n = len(self.speeds_mm_s) * len(self.powers_pct) * len(self.lines_per_cm)
         if self.first_index < 0 or self.first_index + n > MAX_COUPONS:
             raise ValueError(f"coupon indices must lie in [0, {MAX_COUPONS}) (got {self.first_index}..{self.first_index + n - 1})")
         for name in ("patch_mm", "gap_mm", "marker_mm", "quiet_mm", "qr_module_mm", "px_per_mm"):
@@ -144,31 +153,26 @@ def qr_modules(payload: str) -> np.ndarray:
     return black[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
 
 
-def _qr_payload(index: int, speed, power, lpc, layout_hash: str) -> str:
-    def fmt(v):
-        return "-" if v is None else f"{v:g}"
+def _qr_payload(index: int, layout_hash: str) -> str:
+    """``LC<version>:<coupon index>:<LAYOUT HASH>``.
 
-    return f"LCAL{LAYOUT_VERSION};k={index};s={fmt(speed)};p={fmt(power)};l={fmt(lpc)};h={layout_hash}"
+    Upper-case alphanumeric, so it fits the smallest QR version (21 x 21).
+    The settings themselves live in the layout file; the QR only has to say
+    which coupon this is and which layout it belongs to.
+    """
+    return f"LC{LAYOUT_VERSION}:{index}:{layout_hash.upper()}"
 
 
 def parse_qr_payload(text: str) -> dict:
     """Inverse of the QR payload format. Returns {} if it is not ours."""
-    if not text.startswith("LCAL"):
+    parts = text.strip().split(":")
+    if len(parts) != 3 or not parts[0].startswith("LC") or not parts[1].isdigit():
         return {}
-    parts = text.split(";")
-    out: dict = {"version": int(parts[0][4:])}
-    keys = {"k": "index", "s": "speed_mm_s", "p": "power_pct", "l": "lines_per_cm", "h": "layout_hash"}
-    for p in parts[1:]:
-        k, _, v = p.partition("=")
-        if k not in keys:
-            continue
-        if k == "h":
-            out[keys[k]] = v
-        elif k == "k":
-            out[keys[k]] = int(v)
-        else:
-            out[keys[k]] = None if v == "-" else float(v)
-    return out
+    try:
+        version = int(parts[0][2:])
+    except ValueError:
+        return {}
+    return {"version": version, "index": int(parts[1]), "layout_hash": parts[2].lower()}
 
 
 # --------------------------------------------------------------------------
@@ -316,15 +320,17 @@ def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
     """Full sheet layout: shared coupon geometry + per-coupon placement/settings."""
     spec.validate()
     # QR size depends on payload length; use a representative payload to size it.
-    probe = _qr_payload(MAX_COUPONS, 9999.9, 100.0, 999.9, "0" * 8)
+    probe = _qr_payload(MAX_COUPONS, "F" * 8)
     qr_n = qr_modules(probe).shape[0] if spec.qr else 0
     geom = coupon_geometry(spec, qr_n)
     W, H = geom["size_mm"]
 
-    settings = list(itertools.product(spec.powers_pct, spec.speeds_mm_s))
-    n_rows, n_cols = len(spec.powers_pct), len(spec.speeds_mm_s)
+    # One column per speed; one row per (power, lines/cm) combination.
+    rows = list(itertools.product(spec.powers_pct, spec.lines_per_cm))
+    settings = [(pw, lpc, sp) for pw, lpc in rows for sp in spec.speeds_mm_s]
+    n_rows, n_cols = len(rows), len(spec.speeds_mm_s)
     coupons = []
-    for j, (power, speed) in enumerate(settings):
+    for j, (power, lpc, speed) in enumerate(settings):
         r, c = divmod(j, n_cols)
         k = spec.first_index + j
         coupons.append(
@@ -333,7 +339,7 @@ def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
                 "offset_mm": [round(c * (W + spec.sheet_gap_mm), 4), round(r * (H + spec.sheet_gap_mm), 4)],
                 "marker_ids": [4 * k + i for i in range(4)],
                 **({"title": spec.title} if spec.title else {}),
-                "settings": {"speed_mm_s": speed, "power_pct": power, "lines_per_cm": spec.lines_per_cm},
+                "settings": {"speed_mm_s": speed, "power_pct": power, "lines_per_cm": lpc},
             }
         )
 
@@ -350,8 +356,7 @@ def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
     }
     layout["layout_hash"] = layout_hash(layout)
     for cp in coupons:
-        s = cp["settings"]
-        cp["qr_payload"] = _qr_payload(cp["index"], s["speed_mm_s"], s["power_pct"], s["lines_per_cm"], layout["layout_hash"])
+        cp["qr_payload"] = _qr_payload(cp["index"], layout["layout_hash"])
     return layout
 
 
@@ -365,14 +370,23 @@ def layout_hash(layout: dict) -> str:
     return hashlib.sha256(blob).hexdigest()[:8]
 
 
-def coupon_label(cp: dict) -> str:
+def coupon_label_lines(cp: dict) -> list[str]:
+    """Label as (up to) two lines: "#3  200 mm/s" / "60%  100 L/cm"."""
     s = cp["settings"]
-    parts = ([title] if (title := cp.get("title")) else []) + [f"#{cp['index']}"]
+    first = ([title] if (title := cp.get("title")) else []) + [f"#{cp['index']}"]
     if s["speed_mm_s"] is not None:
-        parts.append(f"{s['speed_mm_s']:g} mm/s")
+        first.append(f"{s['speed_mm_s']:g} mm/s")
+    second = []
     if s["power_pct"] is not None:
-        parts.append(f"{s['power_pct']:g}%")
-    return "  ".join(parts)
+        second.append(f"{s['power_pct']:g}%")
+    if s.get("lines_per_cm") is not None:
+        second.append(f"{s['lines_per_cm']:g} L/cm")
+    return ["  ".join(first)] + (["  ".join(second)] if second else [])
+
+
+def coupon_label(cp: dict) -> str:
+    """One-line label, for printing."""
+    return "  ".join(coupon_label_lines(cp))
 
 
 # --------------------------------------------------------------------------
@@ -416,13 +430,18 @@ def fiducial_shapes(layout: dict, cp: dict) -> tuple[list, list]:
         rects += _module_rects(mat, ox + x + pad, oy + y + pad, cell)
     if geom["label_rect"] is not None:
         x, y, w, h = geom["label_rect"]
-        text = coupon_label(cp)
-        th = 0.45 * h
-        tpolys, tw = text_polygons(text, th)
-        s = min(1.0, w / tw) if tw > 0 else 1.0
-        tx = ox + x + (w - tw * s) / 2
-        ty = oy + y + (h - th * s) / 2
-        polys += [np.column_stack([tx + p[:, 0] * s, ty + p[:, 1] * s]) for p in tpolys]
+        lines = coupon_label_lines(cp)
+        n = len(lines)
+        th = min(0.45 * h, 0.85 * h / (n + 0.6 * (n - 1)))  # cap height; 0.6 th between lines
+        rendered = [text_polygons(t, th) for t in lines]
+        widest = max(tw for _, tw in rendered)
+        s = min(1.0, w / widest) if widest > 0 else 1.0
+        block = (n + 0.6 * (n - 1)) * th * s
+        ty = oy + y + (h - block) / 2
+        for tpolys, tw in rendered:
+            tx = ox + x + (w - tw * s) / 2
+            polys += [np.column_stack([tx + p[:, 0] * s, ty + p[:, 1] * s]) for p in tpolys]
+            ty += 1.6 * th * s
     return rects, polys
 
 
