@@ -5,3 +5,14 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+
+# Your own photos/scans in the project root (they can contain GPS metadata)
+/*.jpg
+/*.jpeg
+/*.JPG
+/*.png
+/*.heic
+/*.HEIC
+/*.dng
+/*.tif
+/*.tiff

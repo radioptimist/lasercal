@@ -14,10 +14,15 @@ def _floats(s: str) -> list[float]:
 
 
 def cmd_target(a: argparse.Namespace) -> int:
-    from .target import TargetSpec, coupon_label, write_target
+    from .target import TargetSpec, coupon_label, levels_in_range, write_target
 
+    values = None
+    if a.gray_range:
+        lo, hi = _floats(a.gray_range)
+        values = levels_in_range(a.levels, lo, hi).tolist()
     spec = TargetSpec(
         levels=a.levels,
+        values=values,
         repeats=a.repeats,
         patch_mm=a.patch_mm,
         gap_mm=a.gap_mm,
@@ -37,7 +42,8 @@ def cmd_target(a: argparse.Namespace) -> int:
     p = layout["_paths"]
     n = len(layout["coupons"])
     print(f"Wrote {p['svg']}\n      {p['png']}\n      {p['layout']}")
-    print(f"Layout {layout['layout_hash']}: {n} coupon(s), {spec.levels} levels x {spec.repeats} repeats")
+    span = f" in gray {values[0]}..{values[-1]}" if values else ""
+    print(f"Layout {layout['layout_hash']}: {n} coupon(s), {spec.levels} levels{span} x {spec.repeats} repeats")
     print(f"Sheet size: {sw:g} x {sh:g} mm   (each coupon {cw:g} x {ch:g} mm)")
     print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
     if n > 1 or layout["coupons"][0]["settings"]["speed_mm_s"] is not None:
@@ -275,7 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("target", help="generate a calibration coupon sheet (SVG + PNG + layout JSON)")
     t.add_argument("--out", default="target.svg", help="output path; .svg/.png/.layout.json are written")
-    t.add_argument("--levels", type=int, default=20, help="number of gray levels spanning 0..255")
+    t.add_argument("--levels", type=int, default=20, help="number of gray levels (spanning 0..255 by default)")
+    t.add_argument("--gray-range", help="LO,HI: spread the levels over this gray range only, e.g. 230,255")
     t.add_argument("--repeats", type=int, default=2, help="copies of each level per coupon")
     t.add_argument("--patch-mm", type=float, default=5.0)
     t.add_argument("--gap-mm", type=float, default=2.0)
@@ -381,7 +388,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, FileNotFoundError) as e:  # bad input: say so plainly, no traceback
+        print(f"lasercal {args.cmd}: error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

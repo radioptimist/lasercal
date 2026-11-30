@@ -130,3 +130,31 @@ def test_cli_outputs(layout, tmp_path):
     summ = json.loads(open(out["summary"]).read())
     assert summ["coupons"][0]["qr_layout_match"] is True
     assert Path(out["debug"]).exists()
+
+
+def test_pale_markers_like_a_real_maple_burn(layout):
+    """Fiducials engraved deep but barely darkened (as in the first real burn).
+
+    The standard single-pass detector misses most of them; the multi-pass
+    detector must find every marker and the measurement must stay accurate.
+    """
+    from lasercal.measure import detect_markers, to_uint8
+
+    pale = get_material("basswood", fiducial_D=0.2)
+    img, truth = simulate(layout, pale, get_camera("phone", **SMALL), seed=6)
+    valid = {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+    standard = set(detect_markers(to_uint8(img))) & valid
+    assert len(standard) < 4  # the old detector could not measure even one coupon reliably
+
+    results, markers = measure_image(img, layout)
+    assert set(markers) == valid
+    assert [r.index for r in results] == [0, 1]
+    assert np.abs(errors(results, truth)).max() < 1.5
+
+
+def test_lenient_passes_never_return_foreign_ids(layout):
+    img, _ = simulate(layout, get_material("basswood", fiducial_D=0.15), get_camera("phone", **SMALL), seed=2)
+    from lasercal.measure import detect_markers, to_uint8
+
+    valid = {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+    assert set(detect_markers(to_uint8(img), valid)) <= valid

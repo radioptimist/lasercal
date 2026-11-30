@@ -81,22 +81,64 @@ def to_uint8(img: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------
 
 
-def detect_markers(img_u8: np.ndarray) -> dict[int, np.ndarray]:
-    """ArUco markers -> {id: (4, 2) corner array, OpenCV order TL TR BR BL}."""
-    gray = cv2.cvtColor(img_u8, cv2.COLOR_RGB2GRAY) if img_u8.ndim == 3 else img_u8
-    params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(ARUCO_DICT_ID), params)
-    found: dict[int, np.ndarray] = {}
-    # Normal (dark-on-light) first; then the inverted image, for materials that
-    # engrave lighter (slate, anodised aluminium). The inverted pass only fills
-    # IDs the normal pass missed, so it cannot override a good detection.
-    for img in (gray, 255 - gray):
-        corners, ids, _ = det.detectMarkers(img)
-        if ids is None:
-            continue
-        for i, c in zip(ids.ravel(), corners):
-            found.setdefault(int(i), c.reshape(4, 2).astype(np.float64))
+# Detection passes, most precise first. Real engravings can give pale,
+# low-contrast markers (deep but barely darkened, with shadowed edges), which
+# the default detector misses: its adaptive-threshold windows (max 23 px) are
+# smaller than one marker cell in a typical photo, so a solid cell has no
+# local contrast. Later passes widen the windows, use the blue channel (most
+# contrast between maple/basswood and char), smooth away grain, and finally
+# relax the decoder. Each pass also tries the inverted image (materials that
+# engrave lighter). Only IDs that exist in the layout are kept, so the lenient
+# passes cannot add wood-grain false positives.
+_WIDE = dict(adaptiveThreshWinSizeMin=15, adaptiveThreshWinSizeMax=151, adaptiveThreshWinSizeStep=20)
+_LENIENT = dict(_WIDE, perspectiveRemoveIgnoredMarginPerCell=0.3, errorCorrectionRate=1.0,
+                polygonalApproxAccuracyRate=0.05)
+_PASSES = [  # (channel, blur sigma px, detector parameter overrides)
+    ("gray", 0, {}),
+    ("gray", 0, _WIDE),
+    ("blue", 0, _WIDE),
+    ("gray", 2, _WIDE),
+    ("blue", 2, _WIDE),
+    ("blue", 3, _WIDE),
+    ("gray", 3, _LENIENT),
+    ("blue", 3, _LENIENT),
+    ("blue", 2, _LENIENT),
+]
+
+
+def detect_markers(img_u8: np.ndarray, valid_ids: set[int] | None = None) -> dict[int, np.ndarray]:
+    """ArUco markers -> {id: (4, 2) corner array, OpenCV order TL TR BR BL}.
+
+    With ``valid_ids`` (the layout's marker IDs), runs the passes above until
+    every valid ID is found, keeping only valid IDs; a marker found by several
+    passes gets the candidate closest to the per-corner median of all of
+    them. Without ``valid_ids``, only the first (standard) pass runs.
+    """
+    if img_u8.ndim == 2:
+        img_u8 = cv2.cvtColor(img_u8, cv2.COLOR_GRAY2RGB)
+    chans = {"gray": cv2.cvtColor(img_u8, cv2.COLOR_RGB2GRAY), "blue": np.ascontiguousarray(img_u8[..., 2])}
+    dictionary = cv2.aruco.getPredefinedDictionary(ARUCO_DICT_ID)
+    cands: dict[int, list[np.ndarray]] = {}
+    for chan, blur, overrides in _PASSES if valid_ids else _PASSES[:1]:
+        params = cv2.aruco.DetectorParameters()
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        for k, v in overrides.items():
+            setattr(params, k, v)
+        det = cv2.aruco.ArucoDetector(dictionary, params)
+        g = cv2.GaussianBlur(chans[chan], (0, 0), blur) if blur else chans[chan]
+        for im in (g, 255 - g):
+            corners, ids, _ = det.detectMarkers(im)
+            if ids is None:
+                continue
+            for i, c in zip(ids.ravel(), corners):
+                if valid_ids is None or int(i) in valid_ids:
+                    cands.setdefault(int(i), []).append(c.reshape(4, 2).astype(np.float64))
+        if valid_ids and valid_ids <= cands.keys():
+            break
+    found = {}
+    for i, cs in cands.items():
+        med = np.median(np.stack(cs), axis=0)
+        found[i] = min(cs, key=lambda c: float(np.abs(c - med).sum()))
     return found
 
 
@@ -434,15 +476,14 @@ def measure_image(
     coupons: list[int] | None = None,
 ) -> tuple[list[CouponResult], dict[int, np.ndarray]]:
     """Measure every coupon of ``layout`` that is visible in ``img``."""
-    img_u8 = to_uint8(img)
-    markers = detect_markers(img_u8)
+    wanted = coupons if coupons is not None else [cp["index"] for cp in layout["coupons"]]
+    wanted_ids = {mid for k in wanted for mid in coupon_by_index(layout, k)["marker_ids"]}
+    markers = detect_markers(to_uint8(img), wanted_ids)
     lin = to_linear(img)
     clip_mask = img.max(axis=-1) >= np.iinfo(img.dtype).max - (1 if img.dtype == np.uint8 else 64)
 
-    wanted = coupons if coupons is not None else [cp["index"] for cp in layout["coupons"]]
     results = []
     for k in wanted:
-        coupon_by_index(layout, k)  # raises if absent
         found = coupon_homography(markers, layout, k)
         if found is None:
             continue

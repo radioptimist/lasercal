@@ -12,9 +12,11 @@ with a grayscale raster mode.
 ![Predicted engraving with and without correction](examples/astronaut_preview.png)
 
 > **Status:** every command works end to end and is covered by tests, including full
-> *target → simulated engraving → photo → measure → fit → verify* round trips. It has **not yet been
-> validated on real engravings**: the simulator stands in for the laser. Treat the first real burns
-> as part of the experiment, and please report what you find.
+> *target → simulated engraving → photo → measure → fit → verify* round trips. The **first real burn**
+> (maple, xTool P2) has been measured successfully, and it taught us a lot (see
+> [Lessons from the first real burn](#lessons-from-the-first-real-burn)). Profiles from real material are
+> not yet validated with `verify`, so treat early results as part of the experiment, and please report
+> what you find.
 
 ---
 
@@ -38,9 +40,10 @@ with a grayscale raster mode.
 7. [The simulator](#the-simulator)
 8. [File formats](#file-formats)
 9. [Troubleshooting](#troubleshooting)
-10. [The math, briefly](#the-math-briefly)
-11. [Limitations and open questions](#limitations-and-open-questions)
-12. [Development](#development)
+10. [Lessons from the first real burn](#lessons-from-the-first-real-burn)
+11. [The math, briefly](#the-math-briefly)
+12. [Limitations and open questions](#limitations-and-open-questions)
+13. [Development](#development)
 
 ---
 
@@ -48,9 +51,10 @@ with a grayscale raster mode.
 
 Send a gray ramp to a laser and the result is anything but a ramp:
 
-- **Dead zone.** A glass CO2 tube doesn't lase below a firing threshold (often around 10% power).
-  In grayscale mode the light grays command less power than that, so a whole band of light tones
-  comes out as bare material.
+- **The light end.** Two opposite things can happen. A glass CO2 tube doesn't lase below a firing
+  threshold, so light grays could come out as bare material (a dead zone). Or, as on our first real
+  burn in XCS, the software fires hard on *every* gray except pure white, so even the lightest gray
+  burns quite dark and the pale tones can't be reached.
 - **Saturation.** Past a certain energy the char can't get any darker, so the darkest grays all merge.
 - **A nonlinear middle.** In between, the burn follows a curved, material-specific response.
 
@@ -177,7 +181,9 @@ The default coupon (20 gray levels × 2 repeats, 5 mm patches, 2 mm gaps) is **5
 | `--patch-mm 7 --gap-mm 2.5` | 68 × 80 mm | 212 × 80 mm | 212 × 164 mm |
 
 In simulation, the default 20 levels recover the true curve to better than 1 L\* (about half a
-visible step). Use `--levels 32` for a finer curve. Use bigger patches (`--patch-mm 7`) if you
+visible step). Use `--levels 32` for a finer curve, or `--gray-range LO,HI` to spend all the levels on
+one part of it. For example, `--gray-range 230,255` maps the light end, where XCS changes most
+abruptly. Use bigger patches (`--patch-mm 7`) if you
 engrave **very fast** (about 400 mm/s and up): the tube can't change power instantly, which blurs
 each patch's edges by a fraction of a millimetre, and bigger patches keep the measured centre clear
 of that.
@@ -245,9 +251,10 @@ coupon by coupon, from the labels.
 
    Tick each label off as you go. A swapped setting can't be detected later: the data would just be
    filed under the wrong settings.
-3. **Fiducials** (markers, QR codes, labels): engrave as a **vector fill** at one reliable,
-   high-contrast setting. They only need to be crisp and dark; their settings don't affect the
-   calibration. A fast coupon's own settings would make them too faint, which is why they're separate.
+3. **Fiducials** (markers, QR codes, labels): engrave as a **vector fill** at one setting that burns
+   **dark, not deep**, for example your slowest coupon's speed and power. Their settings don't affect
+   the calibration; they only need high contrast. Pale markers with shadowed edges are hard to detect,
+   and QR codes then don't decode at all.
 4. **Write the settings down.** You'll record them in the profile in Step 6.
 
 ### Step 3: Engrave
@@ -273,8 +280,9 @@ TIFF (8 or 16 bit).
   same phone **won't catch it**, because the error cancels out.
 - **Lock exposure and focus** (long-press on most phones), with the exposure set so the bare
   material is bright but not clipped.
-- **Diffuse, even light:** overcast daylight, or a light box. Avoid direct lamps; glossy char
-  reflects glare.
+- **Diffuse, even light:** shade, overcast daylight, or a light box. **No direct sun or lamps:**
+  the laser cuts real depth into the patches, so low-angle light casts shadows inside them, and glossy
+  char reflects glare. Keep your own shadow off the coupons.
 - Shoot **straight on**, with the coupons filling most of the frame. Aim for **8 or more photo
   pixels per mm** (`measure` reports this).
 - Save as **JPEG** at full resolution. Convert HEIC first.
@@ -302,7 +310,9 @@ Wrote meas.csv
 For each coupon found, `measure`:
 
 1. Locates its markers (at least 3 of 4) and fits the mapping from coupon millimetres to photo
-   pixels.
+   pixels. Pale, low-contrast markers are handled: if the standard detector misses some, it retries
+   with wider thresholds, the blue channel and smoothing, keeping only marker IDs that exist in the
+   layout.
 2. Checks the QR code against the layout file.
 3. Resamples the coupon onto a straight grid at 20 px/mm, **in linear light**.
 4. Fits a smooth lighting model to the bare material between and around the patches, and divides
@@ -495,7 +505,8 @@ Generate coupons: one per combination of speed × power × lines/cm.
 | `--speeds LIST` | Comma list of speeds in mm/s; one coupon column each |
 | `--powers LIST` | Comma list of powers in % |
 | `--lines-per-cm LIST` | Comma list of lines/cm; one coupon row per power × lines/cm |
-| `--levels N` | Gray levels evenly spanning 0–255, both ends included [20] |
+| `--levels N` | Gray levels, evenly spaced, both ends included [20] |
+| `--gray-range LO,HI` | Spread the levels over this range only [0,255] |
 | `--repeats N` | Copies of each level per coupon [2] |
 | `--patch-mm`, `--gap-mm` | Patch size and gap [5, 2] |
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |
@@ -718,7 +729,8 @@ Please open an issue describing what your XCS version does.
 ### No coupons found
 
 - Check the debug overlay: are green marker outlines drawn? If not, the markers are too faint,
-  blurred or glared. Re-shoot with more even light, closer, and in focus.
+  blurred or glared. Re-shoot with even, diffuse light, closer and in focus. Next time, engrave the
+  fiducials darker (Step 2).
 - Make sure `--layout` belongs to these coupons (the QR check will tell you if any coupon is found).
 - Very low resolution: aim for 8 or more photo pixels per mm.
 
@@ -756,6 +768,22 @@ misweights color in the lightness calculation; this is minor for brown burns, bu
 
 ---
 
+## Lessons from the first real burn
+
+Three coupons on maple (64, 128, 256 mm/s at 60% power, 100 lines/cm), photographed with a phone in
+direct sun:
+
+- **XCS fires hard on every gray except white.** Gray 242 already burned to L\* 53 / 62 / 74 (slow
+  to fast), while 255 stayed bare. The simulator's dead zone at the light end didn't happen. The
+  response between 242 and 255 is unmeasured; a `--gray-range 230,255` coupon will map it.
+- **The dark half barely changed.** At 128 and 256 mm/s, grays 0–134 all came out within a few L\*.
+  Most of the tonal change happened between about 150 and 242.
+- **Engraved markers came out deep but pale,** with dark shadowed edges. The standard ArUco detector
+  missed them; `measure` now retries with more forgiving passes and found every coupon. The QR codes
+  didn't decode at all (a known issue; engraving fiducials darker should help).
+- **Capture noise dominated:** repeat patches differed by 3–4 L\* (direct sun, relief shadows, phone
+  HDR+), which limited the usable tone count to 7–11. Diffuse light or a scanner should do much better.
+
 ## The math, briefly
 
 Full derivations are in each module's docstring.
@@ -790,6 +818,8 @@ Full derivations are in each module's docstring.
   high speed. That's where slower speeds might genuinely help; a detail test pattern would show it.
 - **Scaling the coupons** in XCS is fine for measurement (they're located by their markers), but
   the profile applies to the scale it was engraved at.
+- **QR codes on real burns** haven't decoded yet (pale fiducials). They're only a safety check for
+  the layout file, so measurement works without them.
 - **Settings are part of the profile.** A different lines/cm, focus, number of passes, or XCS image
   adjustment means you need a new calibration.
 - **Possible future work:** a detail/resolution test pattern; pre-dithered output at
@@ -801,7 +831,7 @@ Full derivations are in each module's docstring.
 
 ```bash
 pip install -e '.[dev]'
-pytest                 # about 30 seconds
+pytest                 # under a minute
 ```
 
 ```

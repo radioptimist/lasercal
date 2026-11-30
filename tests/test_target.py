@@ -104,3 +104,26 @@ def test_svg_is_valid_and_mm_sized(tmp_path):
 def test_too_many_coupons():
     with pytest.raises(ValueError):
         build_layout(TargetSpec(speeds_mm_s=list(range(1, 9)), powers_pct=list(range(1, 9))))
+
+
+def test_levels_in_range():
+    from lasercal.target import levels_in_range
+
+    v = levels_in_range(20, 230, 255)
+    assert v[0] == 230 and v[-1] == 255 and len(np.unique(v)) == 20
+    with pytest.raises(ValueError, match="distinct grays"):
+        levels_in_range(10, 250, 255)
+    with pytest.raises(ValueError):
+        levels_in_range(5, 200, 100)
+
+
+def test_cli_gray_range(tmp_path):
+    import json as _json
+
+    from lasercal.cli import main
+
+    assert main(["target", "--out", str(tmp_path / "t.svg"), "--gray-range", "200,255", "--levels", "12"]) == 0
+    layout = _json.loads((tmp_path / "t.layout.json").read_text())
+    levels = sorted({p["level"] for p in layout["coupon"]["patches"]})
+    assert levels[0] == 200 and levels[-1] == 255 and len(levels) == 12
+    assert main(["target", "--out", str(tmp_path / "u.svg"), "--gray-range", "250,255"]) == 2  # too narrow

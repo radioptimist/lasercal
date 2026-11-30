@@ -185,6 +185,21 @@ def patch_levels(levels: int) -> np.ndarray:
     return np.round(np.linspace(0, 255, levels)).astype(int)
 
 
+def levels_in_range(levels: int, lo: float, hi: float) -> np.ndarray:
+    """``levels`` distinct integer grays evenly spanning [lo, hi], both ends included.
+
+    For zooming in on part of the curve, e.g. the light end with
+    ``levels_in_range(20, 230, 255)``.
+    """
+    lo, hi = int(round(lo)), int(round(hi))
+    if not 0 <= lo < hi <= 255:
+        raise ValueError("gray range must satisfy 0 <= lo < hi <= 255")
+    vals = np.unique(np.round(np.linspace(lo, hi, levels)).astype(int))
+    if len(vals) < levels:
+        raise ValueError(f"only {hi - lo + 1} distinct grays in {lo}..{hi}; use --levels {hi - lo + 1} or fewer")
+    return vals
+
+
 def grid_shape(n: int) -> tuple[int, int]:
     """(rows, cols) for n patches: near-square, cols >= rows."""
     cols = math.ceil(math.sqrt(n))

@@ -131,3 +131,19 @@ def test_round_trip_target_simulate_measure_fit(tmp_path):
     assert rc == 0
     for name in ("wood_c0.json", "wood_c1.json", "wood_c0.png", "wood_summary.csv", "wood_family.png"):
         assert (tmp_path / "prof" / name).exists(), name
+
+
+def test_round_trip_light_end_coupon():
+    """A --gray-range coupon (levels packed into 150..255) measures and fits like any other."""
+    from lasercal.target import levels_in_range
+
+    values = levels_in_range(16, 150, 255).tolist()
+    layout = build_layout(TargetSpec(levels=16, values=values, speeds_mm_s=[200], powers_pct=[50],
+                                     lines_per_cm=100))
+    img, truth = simulate(layout, MATERIALS["basswood"], get_camera("scan"), seed=4)
+    (r,) = measure_image(img, layout)[0]
+    g = np.array([p["level"] for p in r.patches], float)
+    fit = fit_curve(g, np.array([p["L"] for p in r.patches]), r.settings, r.index)
+    Lt = np.array(truth["coupons"][0]["L_true"])
+    gi = np.arange(150, 256)
+    assert np.abs(fit.forward(gi) - Lt[gi]).max() < 1.5
