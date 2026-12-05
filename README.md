@@ -513,6 +513,7 @@ Generate coupons: one per combination of speed × power × lines/cm.
 | `--lines-per-cm LIST` | Comma list of lines/cm; one coupon row per power × lines/cm |
 | `--levels N` | Gray levels, evenly spaced, both ends included [20] |
 | `--gray-range LO,HI` | Spread the levels over this range only [0,255] |
+| `--values LIST` | Use exactly these grays as the levels, e.g. dense near white (overrides `--levels`) |
 | `--repeats N` | Copies of each level per coupon [2] |
 | `--patch-mm`, `--gap-mm` | Patch size and gap [5, 2] |
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |

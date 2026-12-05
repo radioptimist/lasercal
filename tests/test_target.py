@@ -140,3 +140,17 @@ def test_cli_first_coupon(tmp_path):
     assert [c["index"] for c in layout["coupons"]] == [3, 4, 5, 6]
     assert layout["coupons"][0]["marker_ids"] == [12, 13, 14, 15]
     assert main(["target", "--out", str(tmp_path / "c.svg"), "--speeds", "1,2,3", "--first-coupon", "60"]) == 2
+
+
+def test_cli_values(tmp_path):
+    import json as _json
+
+    from lasercal.cli import main
+
+    grays = "0,60,120,180,230,240,248,255"
+    assert main(["target", "--out", str(tmp_path / "v.svg"), "--values", grays]) == 0
+    layout = _json.loads((tmp_path / "v.layout.json").read_text())
+    assert sorted({p["level"] for p in layout["coupon"]["patches"]}) == [0, 60, 120, 180, 230, 240, 248, 255]
+    assert layout["spec"]["levels"] == 8
+    assert main(["target", "--out", str(tmp_path / "d.svg"), "--values", "0,10,10"]) == 2
+    assert main(["target", "--out", str(tmp_path / "e.svg"), "--values", "0,10", "--gray-range", "0,255"]) == 2

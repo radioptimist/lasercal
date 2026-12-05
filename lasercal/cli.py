@@ -16,12 +16,18 @@ def _floats(s: str) -> list[float]:
 def cmd_target(a: argparse.Namespace) -> int:
     from .target import TargetSpec, coupon_label, levels_in_range, write_target
 
+    if a.gray_range and a.values:
+        raise ValueError("use either --gray-range or --values, not both")
     values = None
     if a.gray_range:
         lo, hi = _floats(a.gray_range)
         values = levels_in_range(a.levels, lo, hi).tolist()
+    elif a.values:
+        values = sorted(int(v) if v.is_integer() else v for v in _floats(a.values))
+        if len(set(values)) != len(values):
+            raise ValueError("--values contains duplicate grays")
     spec = TargetSpec(
-        levels=a.levels,
+        levels=len(values) if values else a.levels,
         values=values,
         repeats=a.repeats,
         patch_mm=a.patch_mm,
@@ -287,6 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--out", default="target.svg", help="output path; .svg/.png/.layout.json are written")
     t.add_argument("--levels", type=int, default=20, help="number of gray levels (spanning 0..255 by default)")
     t.add_argument("--gray-range", help="LO,HI: spread the levels over this gray range only, e.g. 230,255")
+    t.add_argument("--values", help="explicit comma list of grays to use as the levels (overrides --levels)")
     t.add_argument("--repeats", type=int, default=2, help="copies of each level per coupon")
     t.add_argument("--patch-mm", type=float, default=5.0)
     t.add_argument("--gap-mm", type=float, default=2.0)
