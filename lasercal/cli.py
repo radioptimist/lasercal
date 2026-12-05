@@ -31,6 +31,7 @@ def cmd_target(a: argparse.Namespace) -> int:
         qr=not a.no_qr,
         label=not a.no_label,
         seed=a.seed,
+        first_index=a.first_coupon,
         px_per_mm=a.px_per_mm,
         speeds_mm_s=_floats(a.speeds) if a.speeds else [None],
         powers_pct=_floats(a.powers) if a.powers else [None],
@@ -45,6 +46,9 @@ def cmd_target(a: argparse.Namespace) -> int:
     span = f" in gray {values[0]}..{values[-1]}" if values else ""
     print(f"Layout {layout['layout_hash']}: {n} coupon(s), {spec.levels} levels{span} x {spec.repeats} repeats")
     print(f"Sheet size: {sw:g} x {sh:g} mm   (each coupon {cw:g} x {ch:g} mm)")
+    first, last = layout["coupons"][0], layout["coupons"][-1]
+    print(f"Coupons #{first['index']}..#{last['index']} (marker IDs {first['marker_ids'][0]}..{last['marker_ids'][-1]}). "
+          "Sheets whose numbers don't overlap can share one photo.")
     print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
     if n > 1 or layout["coupons"][0]["settings"]["speed_mm_s"] is not None:
         print("Set each coupon's patch image (patches-N) to Grayscale with these settings:")
@@ -290,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--quiet-mm", type=float, default=2.0, help="white margin around markers and grid")
     t.add_argument("--px-per-mm", type=float, default=10.0, help="bitmap resolution (10 px/mm = 254 DPI)")
     t.add_argument("--seed", type=int, default=0)
+    t.add_argument("--first-coupon", type=int, default=0,
+                   help="number coupons from N (marker IDs 4N..); give sheets non-overlapping numbers to share a photo")
     t.add_argument("--speeds", help="comma list of speeds (mm/s): one coupon column per speed")
     t.add_argument("--powers", help="comma list of powers (%%): one coupon row per power")
     t.add_argument("--lines-per-cm", help="comma list of lines/cm: one coupon row per value (per power)")

@@ -123,7 +123,10 @@ class TargetSpec:
             raise ValueError("repeats must be >= 1")
         n = len(self.speeds_mm_s) * len(self.powers_pct) * len(self.lines_per_cm)
         if self.first_index < 0 or self.first_index + n > MAX_COUPONS:
-            raise ValueError(f"coupon indices must lie in [0, {MAX_COUPONS}) (got {self.first_index}..{self.first_index + n - 1})")
+            raise ValueError(
+                f"coupon numbers must be 0..{MAX_COUPONS - 1}; this sheet would use "
+                f"{self.first_index}..{self.first_index + n - 1}"
+            )
         for name in ("patch_mm", "gap_mm", "marker_mm", "quiet_mm", "qr_module_mm", "px_per_mm"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")

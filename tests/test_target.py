@@ -127,3 +127,16 @@ def test_cli_gray_range(tmp_path):
     levels = sorted({p["level"] for p in layout["coupon"]["patches"]})
     assert levels[0] == 200 and levels[-1] == 255 and len(levels) == 12
     assert main(["target", "--out", str(tmp_path / "u.svg"), "--gray-range", "250,255"]) == 2  # too narrow
+
+
+def test_cli_first_coupon(tmp_path):
+    import json as _json
+
+    from lasercal.cli import main
+
+    assert main(["target", "--out", str(tmp_path / "b.svg"), "--speeds", "128,256", "--powers", "30,60",
+                 "--first-coupon", "3"]) == 0
+    layout = _json.loads((tmp_path / "b.layout.json").read_text())
+    assert [c["index"] for c in layout["coupons"]] == [3, 4, 5, 6]
+    assert layout["coupons"][0]["marker_ids"] == [12, 13, 14, 15]
+    assert main(["target", "--out", str(tmp_path / "c.svg"), "--speeds", "1,2,3", "--first-coupon", "60"]) == 2

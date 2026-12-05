@@ -158,3 +158,29 @@ def test_lenient_passes_never_return_foreign_ids(layout):
 
     valid = {m for cp in layout["coupons"] for m in cp["marker_ids"]}
     assert set(detect_markers(to_uint8(img), valid)) <= valid
+
+
+def test_two_sheets_share_one_photo():
+    """Sheets numbered apart (target --first-coupon) can be photographed together."""
+    sheet_a = build_layout(TargetSpec(levels=12, speeds_mm_s=[150, 400], powers_pct=[50], lines_per_cm=100))
+    sheet_b = build_layout(TargetSpec(levels=12, speeds_mm_s=[200], powers_pct=[30, 60], lines_per_cm=100,
+                                      first_index=2))
+    cam = get_camera("scan", scan_px_per_mm=8)
+    img_a, truth_a = simulate(sheet_a, get_material("basswood"), cam, seed=1)
+    img_b, truth_b = simulate(sheet_b, get_material("basswood"), cam, seed=2)
+    h = max(img_a.shape[0], img_b.shape[0])
+
+    def pad(im):
+        return np.pad(im, ((0, h - im.shape[0]), (0, 0), (0, 0)), constant_values=40)
+
+    photo = np.hstack([pad(img_a), pad(img_b)])  # both sheets in one "photo"
+
+    for layout, truth, expect in ((sheet_a, truth_a, [0, 1]), (sheet_b, truth_b, [2, 3])):
+        results, markers = measure_image(photo, layout)
+        assert [r.index for r in results] == expect
+        assert set(markers) == {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+        true_L = {c["index"]: np.array(c["L_true"]) for c in truth["coupons"]}
+        for r in results:
+            assert r.qr_hash_ok
+            err = [p["L"] - true_L[r.index][p["level"]] for p in r.patches]
+            assert np.abs(err).max() < 1.5

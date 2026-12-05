@@ -229,6 +229,10 @@ Anatomy of a coupon:
   right layout file.
 - **Gaps and margins:** unburned material, used as the white reference and for lighting correction.
 
+**Making a second sheet?** Number its coupons after the first sheet's with `--first-coupon`. For example,
+if sheet A is #0–2, use `--first-coupon 3` for sheet B. Its marker IDs then don't collide with sheet A's,
+so both sheets can be engraved on one board and share one photo. (The verify coupon uses #60.)
+
 The full option list is in the [command reference](#lasercal-target).
 
 ### Step 2: Set up the job in XCS
@@ -288,7 +292,9 @@ TIFF (8 or 16 bit).
 - Save as **JPEG** at full resolution. Convert HEIC first.
 
 You can photograph all the coupons at once, or separately. `measure` skips coupons that aren't in
-the photo.
+the photo. **Several sheets can share one photo** if their coupon numbers don't overlap: generate the
+second sheet with `--first-coupon` (Step 1), then run `measure` once per sheet, each with its own
+layout file.
 
 ### Step 5: Measure
 
@@ -512,6 +518,7 @@ Generate coupons: one per combination of speed × power × lines/cm.
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |
 | `--px-per-mm N` | Bitmap resolution [10 = 254 DPI] |
 | `--seed N` | Shuffle seed [0] |
+| `--first-coupon N` | Number coupons from N, so marker IDs start at 4N; give sheets non-overlapping numbers to share a photo [0] |
 | `--no-qr`, `--no-label` | Omit the QR code / settings label |
 
 ### `lasercal measure`
