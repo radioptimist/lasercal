@@ -164,7 +164,13 @@ def plot_apply_preview(res, profile: dict, path: Path) -> None:
     L_in = res.L_in[::step, ::step]
     naive_g = np.round(color.lstar_to_gray8(L_in))
     L_naive = predict_L(profile, naive_g)
-    L_corr = predict_L(profile, res.gray[::step, ::step].astype(float))
+    if res.L_pred is not None:  # dots: average their light over each preview pixel
+        Hs, Ws = (s // step * step for s in res.L_pred.shape)
+        Yp = color.lstar_to_y(res.L_pred[:Hs, :Ws]).reshape(Hs // step, step, Ws // step, step).mean(axis=(1, 3))
+        L_corr = color.y_to_lstar(Yp)
+        L_in, L_naive = (a[: L_corr.shape[0], : L_corr.shape[1]] for a in (L_in, L_naive))
+    else:
+        L_corr = predict_L(profile, res.gray[::step, ::step].astype(float))
 
     h, w = L_in.shape
     aspect = w / h
@@ -191,7 +197,9 @@ def plot_apply_preview(res, profile: dict, path: Path) -> None:
     ur = profile["usable_range"]
     naive = predict_L(profile, np.round(color.lstar_to_gray8(Lr)))
     corr = ur["L_min"] + (ur["L_max"] - ur["L_min"]) * Lr / 100
-    if profile.get("light_gap"):  # pure white stays bare, across the gap
+    if res.L_pred is not None:  # the dither ladder carries the range on to bare material
+        corr = ur["L_min"] + (max(profile["dither_ladder"]["L"]) - ur["L_min"]) * Lr / 100
+    elif profile.get("light_gap"):  # pure white stays bare, across the gap
         corr[-1 if profile["direction"] == "darkens" else 0] = profile["light_gap"]["L_white"]
     ax.plot(Lr, naive, color=ORANGE, lw=2, label="as-is")
     ax.plot(Lr, corr, color=BLUE, lw=2, label="lasercal")

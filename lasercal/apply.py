@@ -31,6 +31,17 @@ Steps (order matters because the correction is nonlinear)
    clean. Seeded, so it is reproducible.
 7. **Save** an 8-bit grayscale PNG with DPI metadata. In XCS, set the size in
    mm explicitly, because DPI handling there is unverified.
+
+Bridging the light gap
+----------------------
+If the profile has a light gap *and* a dither ladder (a calibration sheet made
+with ``target --dither-ladder``), the tone range runs all the way to bare
+material: ``L_target = L_min + (L_bare - L_min) t``. Tones up to the curve's
+light end are made with power, as above. Lighter tones become dots of the
+ladder's gray on bare material: the ladder gives the dot coverage for each
+target L*, and serpentine Floyd-Steinberg error diffusion (the same pattern
+as on the calibration patches) places the dots. Pure white stays bare. This
+only works at one pixel per scan line, so the image must not be scaled in XCS.
 """
 
 from __future__ import annotations
@@ -42,6 +53,8 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import color
+from .dither import error_diffusion
+from .fit import ladder_coverage
 from .profile import load_profile, profile_inverse
 
 
@@ -131,6 +144,38 @@ def correct(t: np.ndarray, profile: dict, dither: bool = True, seed: int = 0):
     return np.clip(gq, 0, 255).astype(np.uint8), g, L_target
 
 
+def uses_ladder(profile: dict) -> bool:
+    return bool(profile.get("dither_ladder") and profile.get("light_gap") and profile["direction"] == "darkens")
+
+
+def correct_with_ladder(t: np.ndarray, profile: dict, dither: bool = True, seed: int = 0):
+    """Like :func:`correct`, but tones inside the light gap become dots on bare material.
+
+    Returns (uint8 gray, float gray, target L*, predicted L*, dotted-region mask).
+    """
+    ur, gap, lad = profile["usable_range"], profile["light_gap"], profile["dither_ladder"]
+    L_bare = max(lad["L"])
+    L_target = ur["L_min"] + (L_bare - ur["L_min"]) * t
+    white = t >= 1.0
+    power = (L_target <= gap["L_floor"]) & ~white
+    dotted = ~power & ~white
+
+    g = profile_inverse(profile, np.minimum(L_target, gap["L_floor"]))
+    if dither:
+        rng = np.random.default_rng(seed)
+        g_q = np.round(g + rng.random(g.shape) + rng.random(g.shape) - 1.0)
+    else:
+        g_q = np.round(g)
+    cov = np.where(dotted, np.clip(ladder_coverage(lad, L_target), 0.0, 1.0), 0.0)
+    dots = error_diffusion(cov, fixed_off=~dotted)
+
+    gray = np.where(power, g_q, np.where(dots, float(lad["dot_gray"]), 255.0))
+    gray = np.clip(gray, 0, 255).astype(np.uint8)
+    L_pred = np.where(power, predict_L(profile, gray), np.where(white, L_bare, L_target))
+    g_float = np.where(power, g, gray.astype(float))
+    return gray, g_float, L_target, L_pred, dotted
+
+
 def predict_L(profile: dict, g: np.ndarray) -> np.ndarray:
     """Expected engraved L* for gray g, from the profile's forward curve."""
     fc = profile["forward_curve"]
@@ -147,6 +192,8 @@ class ApplyResult:
     width_mm: float
     height_mm: float
     px_per_mm: float
+    L_pred: np.ndarray | None = None  # predicted engraved L* (with the dither ladder)
+    dotted: np.ndarray | None = None  # pixels rendered as dots on bare material
 
 
 def apply_profile(
@@ -159,13 +206,19 @@ def apply_profile(
     tone: ToneOptions | None = None,
     dither: bool = True,
     seed: int = 0,
+    ladder: bool = True,
 ) -> ApplyResult:
+    """Pre-correct luminance ``Y``. With ``ladder`` (default) and a profile that has a
+    dither ladder, tones inside the light gap are rendered as dots on bare material."""
     lpc = profile["metadata"].get("lines_per_cm")
     ppm = px_per_mm or (lpc / 10.0 if lpc else 10.0)
     W, H, wmm, hmm = output_size_px(Y.shape, ppm, width_mm, height_mm)
     Yr = resize_linear(Y, W, H)
     L_in = color.y_to_lstar(Yr)
     t = tone_map(L_in, tone or ToneOptions())
+    if ladder and uses_ladder(profile):
+        gray, g, L_target, L_pred, dotted = correct_with_ladder(t, profile, dither=dither, seed=seed)
+        return ApplyResult(gray, g, L_in, t, L_target, wmm, hmm, ppm, L_pred, dotted)
     gray, g, L_target = correct(t, profile, dither=dither, seed=seed)
     return ApplyResult(gray, g, L_in, t, L_target, wmm, hmm, ppm)
 

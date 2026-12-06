@@ -153,3 +153,89 @@ def test_light_gap_white_stays_bare_and_the_rest_is_linear():
     # measured levels 166 and 187; the smooth fit rounds it by up to ~2 L* there.
     assert np.abs(Lout[:-1] - want[:-1]).max() < 2.5
     assert Lout[-1] > 98
+
+
+# --------------------------------------------------------------------------
+# Light gap bridged by a dither ladder
+# --------------------------------------------------------------------------
+
+LADDER = {"dot_gray": 240, "coverage": [0.0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.65, 1.0],
+          "L": [100.0, 97.7, 95.6, 86.8, 67.8, 53.2, 43.5, 37.8]}
+
+
+def gap_profile():
+    """Real-shaped 32 mm/s maple curve: power reaches L* 39, then a jump to bare wood."""
+    from lasercal.fit import fit_ladder
+    from lasercal.target import patch_levels as pl
+
+    g = pl(24).astype(float)
+    L = np.where(g >= 250, 99.7, np.interp(g, [0, 111, 133, 244], [2.5, 4.8, 24.7, 39.0]))
+    fit = fit_curve(g, L, {"speed_mm_s": 32, "power_pct": 30, "lines_per_cm": 100}, 26)
+    rows = [(255, 0.0, 100.0)] + [(240, c, L_) for c, L_ in zip(LADDER["coverage"][1:], LADDER["L"][1:])]
+    return profile_from_fit(fit, ladder=fit_ladder(rows))
+
+
+def test_fit_ladder_is_monotone_and_uses_lightest_dot():
+    from lasercal.fit import fit_ladder, ladder_coverage
+
+    rows = [(255, 0, 100.0), (240, 0.1, 96.0), (240, 0.2, 97.0), (240, 0.5, 60.0), (240, 1.0, 40.0),
+            (0, 0.5, 20.0), (0, 1.0, 3.0)]
+    lad = fit_ladder(rows)
+    assert lad["dot_gray"] == 240 and lad["coverage"] == [0.0, 0.1, 0.2, 0.5, 1.0]
+    assert np.all(np.diff(lad["L"]) <= 0)  # 96 then 97 pooled to 96.5
+    assert lad["L"][1] == pytest.approx(96.5)
+    assert ladder_coverage(lad, 50.0) == pytest.approx(0.5 + 0.5 * 10 / 20)
+    assert fit_ladder([(240, 0.5, 60.0)]) is None  # no bare reference
+
+
+def test_error_diffusion_respects_fixed_pixels():
+    from lasercal.dither import error_diffusion
+
+    cov = np.full((40, 60), 0.3)
+    fixed_off = np.zeros_like(cov, bool)
+    fixed_off[:, 30:] = True
+    m = error_diffusion(cov, fixed_off=fixed_off)
+    assert not m[:, 30:].any()
+    assert m[:, :30].mean() == pytest.approx(0.3, abs=0.02)
+
+
+def test_ladder_bridges_the_light_gap():
+    prof = gap_profile()
+    assert prof["dither_ladder"]["dot_gray"] == 240
+    assert not any(w.startswith("no measured tones between") for w in prof["warnings"])
+    # Uniform strips of desired lightness across the whole range.
+    ts = np.linspace(0, 1, 11)
+    t = np.repeat(ts, 60)[None, :].repeat(80, axis=0)
+    from lasercal.apply import correct_with_ladder
+    from lasercal.fit import ladder_coverage
+
+    gray, _, L_target, L_pred, dotted = correct_with_ladder(t, prof, seed=1)
+    gap = prof["light_gap"]
+    for i, tv in enumerate(ts):
+        strip = gray[:, i * 60 + 5:(i + 1) * 60 - 5]
+        Lt = prof["usable_range"]["L_min"] + (100.0 - prof["usable_range"]["L_min"]) * tv
+        if tv == 1.0:
+            assert np.all(strip == 255)  # pure white stays bare
+        elif Lt > gap["L_floor"]:
+            assert set(np.unique(strip)) <= {240, 255}
+            assert (strip == 240).mean() == pytest.approx(float(ladder_coverage(prof["dither_ladder"], Lt)), abs=0.03)
+        else:
+            assert np.all(strip < 250) and not dotted[:, i * 60 + 5].any()
+    assert L_target.max() == pytest.approx(100.0)
+
+
+def test_apply_cli_uses_ladder_and_can_skip_it(tmp_path):
+    import json
+
+    from lasercal.cli import main
+
+    (tmp_path / "p.json").write_text(json.dumps(gap_profile()))
+    ramp = np.tile(np.linspace(0, 255, 200), (40, 1)).astype(np.uint8)
+    Image.fromarray(ramp).save(tmp_path / "r.png")
+    args = ["apply", "--image", str(tmp_path / "r.png"), "--profile", str(tmp_path / "p.json"), "--width-mm", "20"]
+    assert main(args + ["--out", str(tmp_path / "a.png"), "--preview", str(tmp_path / "prev.png")]) == 0
+    a = np.asarray(Image.open(tmp_path / "a.png"))
+    assert (a == 240).mean() > 0.2 and (tmp_path / "prev.png").exists()
+    assert main(args + ["--out", str(tmp_path / "b.png"), "--no-ladder"]) == 0
+    b = np.asarray(Image.open(tmp_path / "b.png"))
+    assert np.all(b[:, -1] == 255) and (b[:, 150:190] > 246).mean() < 0.01  # gap tones burn at the floor

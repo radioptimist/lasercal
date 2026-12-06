@@ -512,22 +512,9 @@ def _px(v: float, ppm: float) -> int:
 def error_diffusion_mask(coverage: float, shape: tuple[int, int]) -> np.ndarray:
     """Boolean mask with ``coverage`` of the pixels set, laid out by serpentine
     Floyd-Steinberg error diffusion (deterministic, evenly spread dots)."""
-    h, w = shape
-    err = np.full((h + 1, w + 2), 0.0)
-    out = np.zeros((h, w), bool)
-    for y in range(h):
-        xs = range(w) if y % 2 == 0 else range(w - 1, -1, -1)
-        step = 1 if y % 2 == 0 else -1
-        for x in xs:
-            v = coverage + err[y, x + 1]
-            on = v >= 0.5
-            out[y, x] = on
-            e = v - (1.0 if on else 0.0)
-            err[y, x + 1 + step] += e * 7 / 16
-            err[y + 1, x + 1 - step] += e * 3 / 16
-            err[y + 1, x + 1] += e * 5 / 16
-            err[y + 1, x + 1 + step] += e * 1 / 16
-    return out
+    from .dither import error_diffusion
+
+    return error_diffusion(np.full(shape, float(coverage)))
 
 
 def patch_pixels(level: float, shape: tuple[int, int], seed: int, patch_id: int,

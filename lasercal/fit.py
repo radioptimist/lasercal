@@ -406,8 +406,50 @@ def _num(v):
         return None
 
 
+def fit_ladder(rows) -> dict | None:
+    """Dither ladder from measured patches: ``rows`` = [(gray, coverage, L)].
+
+    Needs the all-bare patch (coverage 0) and at least two coverages of one dot
+    gray. With several dot grays (a dither test sheet), the lightest is used.
+    Repeats are averaged, then the curve is made monotone (more dots never
+    lighter) by pool-adjacent-violators. Returns None if there is no ladder.
+    """
+    rows = [(float(g), float(c), float(L)) for g, c, L in rows if np.isfinite(L)]
+    bare = [L for g, c, L in rows if c == 0]
+    dots = sorted({g for g, c, L in rows if c > 0})
+    if not bare or not dots:
+        return None
+    dot = dots[-1]
+    covs = sorted({c for g, c, L in rows if g == dot and c > 0})
+    if len(covs) < 2:
+        return None
+    cov = np.array([0.0] + covs)
+    Lm = np.array([np.mean(bare)] + [np.mean([L for g, c, L in rows if g == dot and c == cc]) for cc in covs])
+    n = np.array([len(bare)] + [sum(1 for g, c, _ in rows if g == dot and c == cc) for cc in covs], float)
+    iso = np.empty_like(Lm)
+    for a, b, v, _ in pav(-Lm, n):  # PAV fits non-decreasing: run it on -L
+        iso[a:b] = -v
+    return {
+        "dot_gray": int(dot) if dot.is_integer() else dot,
+        "coverage": [round(float(c), 4) for c in cov],
+        "L": [round(float(v), 3) for v in iso],
+        "L_measured": [round(float(v), 3) for v in Lm],
+        "n": [int(v) for v in n],
+    }
+
+
+def ladder_coverage(ladder: dict, L) -> np.ndarray:
+    """Dot coverage that gives lightness L, by linear interpolation of the ladder."""
+    cov = np.asarray(ladder["coverage"], float)[::-1]  # L rises as coverage falls
+    Ls = np.asarray(ladder["L"], float)[::-1]
+    return np.interp(np.asarray(L, float), Ls, cov)
+
+
 def read_measurements(path: Path) -> dict[int, dict]:
-    """Per-patch CSV from ``lasercal measure`` -> {coupon: {settings, g, L}}."""
+    """Per-patch CSV from ``lasercal measure`` -> {coupon: {settings, g, L, ladder}}.
+
+    ``g``/``L`` are the flat gray levels (the tone curve); ``ladder`` holds the
+    dither patches as (gray, coverage, L)."""
     out: dict[int, dict] = {}
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
@@ -422,10 +464,14 @@ def read_measurements(path: Path) -> dict[int, dict]:
                     },
                     "g": [],
                     "L": [],
+                    "ladder": [],
                 },
             )
             L = _num(row.get("L"))
-            if L is None or row.get("coverage"):  # dither test patches aren't tone-curve data
+            if L is None:
+                continue
+            if row.get("coverage"):  # dither patches aren't tone-curve data
+                d["ladder"].append((float(row["level"]), float(row["coverage"]), L))
                 continue
             d["g"].append(float(row["level"]))
             d["L"].append(L)

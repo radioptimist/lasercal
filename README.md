@@ -485,9 +485,25 @@ lasercal target --out cal32.svg --speeds 32 --powers 30 --lines-per-cm 100 --lev
 
 Each block then holds the gray levels *and* a ladder of gray-240 dots at 5–65% coverage, plus bare
 and solid references (one block is 31.5 × 31.5 mm; the sheet is 36.5 × 57 mm). As with the dither
-test sheet, engrave it at exactly the printed size. `fit` uses the gray levels only; the ladder rows
-(those with a `coverage`) are kept in the measurement CSV for `apply`. Building them into `apply` is
-the next step.
+test sheet, engrave it at exactly the printed size.
+
+`fit` builds the tone curve from the gray levels and stores the ladder in the profile
+(`dither_ladder`), cleaned up so more dots never come out lighter. It's kept only when the curve has
+a light gap, since that's what it's for:
+
+```
+  #26  32 mm/s 30% 100 L/cm       12 tones  usable ΔL*  35.8  (L*   3.1.. 39.0, g 111..244)
+       light gap bridged: gray-240 dots on bare material cover L* 37.8..100.1 (10 ladder steps)
+```
+
+`apply` then uses the whole range from the darkest tone to bare wood (see
+[Step 8](#step-8-correct-and-engrave-your-images)).
+
+On maple at 32 mm/s and 30% (burn 4), power alone covers only L\* 3–39 (grays 111–244; everything
+darker burns the same deep black), while the gray-240 ladder covers L\* 38–100. The two meet
+without a seam, so most of the light half of an image is dots. The ladder is steep between 20% and
+30% coverage (L\* 87 → 68), where the dots start to touch, so tones around L\* 70–85 are the least
+certain.
 
 #### Clipping glossy char
 
@@ -569,6 +585,22 @@ speed, power and lines/cm, and leave all image adjustments at neutral.
 burn, not as a faint tint. `--white` sets how pale an input must be to count as white: for example,
 `--white 92` leaves everything at L\* 92 or above bare.
 
+**With a dither ladder in the profile** (a sheet made with `--dither-ladder`), the gap is bridged
+instead. Tones are spread from the darkest tone all the way to bare material: up to the curve's
+light end they're made with power, and lighter tones become dots of the ladder's gray on bare
+material, at the density the measured ladder calls for. The dots are placed by the same error
+diffusion as the calibration patches, so they cluster the way the measured ones did. Pure white
+stays bare.
+
+```
+Tones mapped into L* 3.1..100.1: power (gray 111..244) up to L* 39.0, then gray-240 dots on bare material (66% of the image is dotted).
+The dots only work at one pixel per scan line: don't scale or resample the image in XCS.
+```
+
+Keep `--px-per-mm` at its default, type in the printed size in XCS, and don't let XCS resample it.
+`--no-ladder` ignores the ladder (the gap is then handled as above). `verify` checks only the power
+part of the curve so far.
+
 **Tone controls:**
 
 | Option | Effect |
@@ -578,6 +610,7 @@ burn, not as a faint tint. `--white` sets how pale an input must be to count as 
 | `--gamma G` | >1 darkens midtones, <1 lightens them. Applied after levels. |
 | `--px-per-mm` | Override the output resolution (you'll get a note if it doesn't match the profile's lines/cm). |
 | `--dither none` | Disable dithering (not recommended). |
+| `--no-ladder` | Ignore the profile's dither ladder. |
 
 The **preview** shows your image, the *predicted* engraving without correction, the predicted
 engraving with correction, and the tone curves. Remember the corrected version has the material's
@@ -676,6 +709,7 @@ Pre-correct an image.
 | `--black`, `--white`, `--gamma`, `--auto-levels` | Tone controls (see [Step 8](#step-8-correct-and-engrave-your-images)) [0, 100, 1, off] |
 | `--dither {tpdf,none}` | Dither before quantizing [tpdf] |
 | `--seed N` | Dither seed [0] |
+| `--no-ladder` | Don't bridge the light gap with the profile's dither ladder |
 | `--preview PATH` | Before/after prediction image |
 
 ### `lasercal simulate`
@@ -792,6 +826,8 @@ Written by `fit`; read by `apply` and `verify`.
   "knots": { "g": [...], "L": [...] },
   "zones": { "saturation_g": [0, 13], "dead_zone_g": [215, 255] },
   "light_gap": null,  // or {"g_floor": 250, "L_floor": 45.2, "g_white": 253, "L_white": 99.6}
+  "dither_ladder": null,  // or {"dot_gray": 240, "coverage": [0, 0.05, ...], "L": [100.1, 97.7, ...],
+                          //     "L_measured": [...], "n": [...]}: only with a light gap
   "usable_range": { "L_min": 28.3, "L_max": 100.1, "g_min": 13, "g_max": 215, "dL": 71.8,
                     "clipped": {} },
   "noise": { "repeat_sd_L": 0.18, "plateau_tol_L": 0.5 },
@@ -938,6 +974,19 @@ Full derivations are in each module's docstring.
 - **Verify** ([`verify.py`](lasercal/verify.py)): per-step deviation from the target line, pass if
   every step is within max(2.3, 2σ), and a least-squares slope and offset to classify failures.
 
+### Dither burns and burn 4
+
+Two dither test sheets and one calibration sheet with a dither ladder, all on maple at 30% and
+100 lines/cm (details in [Bridging the gap](#bridging-the-gap-the-dither-test-sheet-experimental)):
+
+- **Single light dots only fire reliably at 32 mm/s.** At 64 mm/s nothing shows below ~15–20%
+  coverage, and at 128–256 mm/s gray-240 dots barely burn at all.
+- **Full-black dots spread a lot,** so the dots should be the lightest burn (gray 240).
+- **At 32 mm/s power covers L\* 3–39 and the gray-240 ladder covers 38–100,** with no seam between
+  them. That's the setting the hybrid `apply` was built on.
+- The cells darker than gray ~111 burn very deep at 32 mm/s and 30%, but they're all the same black,
+  so the profile never uses them.
+
 ## Limitations and open questions
 
 - **Validated only lightly on real engravings** (two maple burns so far). Real wood is noisier than
@@ -954,9 +1003,10 @@ Full derivations are in each module's docstring.
   the layout file, so measurement works without them.
 - **Settings are part of the profile.** A different lines/cm, focus, number of passes, or XCS image
   adjustment means you need a new calibration.
-- **Possible future work:** bridging the light gap by mixing lightest-burn and bare pixels; a
-  detail/resolution test pattern; pre-dithered output at
-  1 pixel = 1 scan line, calibrated with the same loop, to account for dot gain; a phone app.
+- **The light-gap dithering is new** and so far checked only against its own calibration sheet;
+  the first real image burns will tell how well dotted highlights hold up.
+- **Possible future work:** a detail/resolution test pattern; checking dotted tones in `verify`;
+  a phone app.
 
 ---
 

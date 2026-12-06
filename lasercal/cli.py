@@ -150,7 +150,7 @@ def cmd_measure(a: argparse.Namespace) -> int:
 def cmd_fit(a: argparse.Namespace) -> int:
     import csv
 
-    from .fit import fit_curve, read_measure_summary, read_measurements
+    from .fit import fit_curve, fit_ladder, read_measure_summary, read_measurements
     from .plots import plot_family, plot_fit
     from .profile import profile_from_fit, save_profile
 
@@ -182,7 +182,8 @@ def cmd_fit(a: argparse.Namespace) -> int:
         fit = fit_curve(d["g"], d["L"], settings, k, tol=a.tol, clip_dark=a.clip_dark, clip_light=a.clip_light)
         fits.append(fit)
         path = Path(f"{stem}_c{k}.json") if multi else stem.with_suffix(".json")
-        save_profile(profile_from_fit(fit, {**base_md, "coupon": k}), path)
+        prof = profile_from_fit(fit, {**base_md, "coupon": k}, ladder=fit_ladder(d.get("ladder", [])))
+        save_profile(prof, path)
         if not a.no_plot:
             plot_fit(fit, path.with_suffix(".png"))
         rows.append({
@@ -195,7 +196,11 @@ def cmd_fit(a: argparse.Namespace) -> int:
         })
         print(f"  #{k:<3} {_settings_str(settings):<24} {fit.tones():4.0f} tones  usable ΔL* {fit.dL:5.1f}  "
               f"(L* {fit.L_min:5.1f}..{fit.L_max:5.1f}, g {fit.g_lo:3.0f}..{fit.g_hi:3.0f})  -> {path}")
-        for w in fit.warnings:
+        lad = prof.get("dither_ladder")
+        if lad:
+            print(f"       light gap bridged: gray-{lad['dot_gray']:g} dots on bare material cover "
+                  f"L* {min(lad['L']):.1f}..{max(lad['L']):.1f} ({len(lad['coverage'])} ladder steps)")
+        for w in prof["warnings"]:
             print(f"       WARNING: {w}")
     if not fits:
         return 1
@@ -223,7 +228,7 @@ def cmd_apply(a: argparse.Namespace) -> int:
     res, prof = run(
         Path(a.image), Path(a.profile), Path(a.out), preview=Path(a.preview) if a.preview else None,
         width_mm=a.width_mm, height_mm=a.height_mm, px_per_mm=a.px_per_mm, tone=tone,
-        dither=a.dither == "tpdf", seed=a.seed,
+        dither=a.dither == "tpdf", seed=a.seed, ladder=not a.no_ladder,
     )
     md = prof["metadata"]
     ur = prof["usable_range"]
@@ -231,8 +236,15 @@ def cmd_apply(a: argparse.Namespace) -> int:
     print(f"Wrote {a.out}  ({w} x {h} px, {res.px_per_mm:g} px/mm = {25.4 * res.px_per_mm:.0f} DPI)")
     if a.preview:
         print(f"      {a.preview}")
-    print(f"Tones mapped into L* {ur['L_min']:.1f}..{ur['L_max']:.1f} (gray {ur['g_min']:.0f}..{ur['g_max']:.0f}).")
-    if prof.get("light_gap"):
+    if res.dotted is not None:
+        lad, gp = prof["dither_ladder"], prof["light_gap"]
+        print(f"Tones mapped into L* {ur['L_min']:.1f}..{max(lad['L']):.1f}: power (gray {ur['g_min']:.0f}..{ur['g_max']:.0f}) "
+              f"up to L* {gp['L_floor']:.1f}, then gray-{lad['dot_gray']:g} dots on bare material "
+              f"({100 * res.dotted.mean():.0f}% of the image is dotted).")
+        print("The dots only work at one pixel per scan line: don't scale or resample the image in XCS.")
+    else:
+        print(f"Tones mapped into L* {ur['L_min']:.1f}..{ur['L_max']:.1f} (gray {ur['g_min']:.0f}..{ur['g_max']:.0f}).")
+    if prof.get("light_gap") and res.dotted is None:
         gp = prof["light_gap"]
         print(f"Light gap: this setting jumps from L* {gp['L_floor']:.0f} straight to bare material, so pure white "
               "stays bare and everything else burns at least that dark. Raise --white to choose how pale an input "
@@ -246,7 +258,8 @@ def cmd_apply(a: argparse.Namespace) -> int:
     lpc = md.get("lines_per_cm")
     if lpc and abs(res.px_per_mm - lpc / 10) > 1e-6:
         print(f"  NOTE: image is {res.px_per_mm:g} px/mm but the profile used {lpc:g} lines/cm "
-              f"({lpc / 10:g} px/mm); XCS will resample.")
+              f"({lpc / 10:g} px/mm); XCS will resample."
+              + (" That breaks up the light-gap dots: leave --px-per-mm at its default." if res.dotted is not None else ""))
     return 0
 
 
@@ -414,6 +427,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-levels", action="store_true", help="stretch the 0.5..99.5 percentile to full range")
     p.add_argument("--dither", choices=["tpdf", "none"], default="tpdf")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no-ladder", action="store_true",
+                   help="ignore the profile's dither ladder (light-gap tones then burn at the curve's light end)")
     p.add_argument("--preview", help="write a before/after prediction image here")
     p.set_defaults(func=cmd_apply)
 
