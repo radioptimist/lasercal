@@ -237,3 +237,22 @@ def test_dither_sheet_measures_mean_light():
         write_results(results, sheet, Path(d) / "m.csv")
         assert read_measurements(Path(d) / "m.csv") == {} or all(
             not v["g"] for v in read_measurements(Path(d) / "m.csv").values())  # fit skips dither patches
+
+
+def test_calibration_sheet_with_ladder_measures_and_fits(tmp_path):
+    """Tone levels and the dither ladder share a block: fit uses the levels only."""
+    from lasercal.fit import read_measurements
+    from lasercal.measure import write_results
+
+    sheet = build_layout(TargetSpec(levels=16, speeds_mm_s=[64], powers_pct=[30], lines_per_cm=100,
+                                    dither_dots=[240], dither_with_levels=True))
+    xcs = get_material("basswood", xcs_floor_pct=12, xcs_white_cutoff=250)
+    img, truth = simulate(sheet, xcs, get_camera("scan"), seed=4)
+    results, _ = measure_image(img, sheet)
+    (r,) = results
+    ladder = sorted((p["coverage"], p["L"]) for p in r.patches if p["level"] == 240 and "coverage" in p)
+    L = np.array([L for _, L in ladder])
+    assert len(L) >= 8 and np.all(np.diff(L) < 1.0)  # more dots -> darker
+    write_results(results, sheet, tmp_path / "m.csv")
+    (d,) = read_measurements(tmp_path / "m.csv").values()
+    assert sorted(set(d["g"])) == sorted({p["level"] for p in sheet["block"]["patches"] if "coverage" not in p})

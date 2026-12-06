@@ -202,3 +202,54 @@ def test_cli_dither(tmp_path):
     assert sorted({(p["level"], p["coverage"]) for p in layout["block"]["patches"]}) == \
         [(240, 0.25), (240, 0.5), (240, 1.0), (255, 0.0)]
     assert main(["target", "--out", str(tmp_path / "e.svg"), "--dither-dots", "240", "--values", "0,128"]) == 2
+
+
+def test_dither_endpoints_always_present():
+    """Bare and solid references are on every dither sheet, even if the coverages omit them."""
+    layout = build_layout(TargetSpec(speeds_mm_s=[32], dither_dots=[240], dither_coverages=[0.05, 0.5], repeats=2))
+    kinds = [(p["level"], p["coverage"]) for p in layout["block"]["patches"]]
+    assert {(255, 0.0), (240, 0.05), (240, 0.5), (240, 1.0)} == set(kinds)
+    assert kinds.count((255, 0.0)) >= 2  # repeated like everything else
+
+
+def test_default_dither_sheet_layout_unchanged():
+    """The burned dither sheet (layout 50a4ef29) must still measure with a freshly generated layout."""
+    spec = TargetSpec(speeds_mm_s=[64.0, 128.0, 256.0], powers_pct=[30.0], lines_per_cm=[100.0], first_index=20,
+                      dither_dots=[240.0, 0.0])
+    assert build_layout(spec)["layout_hash"] == "50a4ef29"
+
+
+def test_calibration_sheet_with_dither_ladder():
+    from lasercal.target import LADDER_COVERAGES, render_patch_bitmap
+
+    layout = build_layout(TargetSpec(levels=24, speeds_mm_s=[32], powers_pct=[30], lines_per_cm=100,
+                                     dither_dots=[240], dither_with_levels=True))
+    patches = layout["block"]["patches"]
+    tone = [p for p in patches if "coverage" not in p]
+    ladder = [p for p in patches if "coverage" in p]
+    assert sorted({p["level"] for p in tone}) == patch_levels(24).tolist()
+    assert {(p["level"], p["coverage"]) for p in ladder} == \
+        {(255, 0.0)} | {(240, c) for c in LADDER_COVERAGES if c > 0}
+    assert layout["spec"]["dither_with_levels"] is True
+    bmp = render_patch_bitmap(layout)
+    ppm = layout["spec"]["px_per_mm"]
+    for p in patches:
+        x, y, w, h = p["rect"]
+        px = bmp[round(y * ppm):round((y + h) * ppm), round(x * ppm):round((x + w) * ppm)]
+        if "coverage" in p:
+            assert (px < 255).mean() == pytest.approx(p["coverage"], abs=0.02)
+        else:
+            assert np.all(px == p["level"])
+
+
+def test_cli_dither_ladder(tmp_path):
+    import json as _json
+
+    from lasercal.cli import main
+
+    assert main(["target", "--out", str(tmp_path / "c.svg"), "--speeds", "32", "--levels", "8",
+                 "--dither-ladder", "240", "--dither-coverages", "10,40"]) == 0
+    layout = _json.loads((tmp_path / "c.layout.json").read_text())
+    kinds = {(p["level"], p.get("coverage")) for p in layout["block"]["patches"]}
+    assert kinds == {(g, None) for g in patch_levels(8).tolist()} | {(255, 0.0), (240, 0.1), (240, 0.4), (240, 1.0)}
+    assert main(["target", "--out", str(tmp_path / "e.svg"), "--dither-dots", "0", "--dither-ladder", "240"]) == 2

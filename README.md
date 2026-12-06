@@ -453,8 +453,41 @@ diffusion at 1 pixel per scan line, so **engrave it at exactly the printed size,
 10 × px/mm (100 lines/cm by default)**, and don't scale it.
 
 `measure` reads dithered patches by their *average reflected light* and reports each patch's
-`coverage`. `fit` doesn't use dither patches yet: building them into `apply` is the next step, once
-real sheets show how predictable the mix is.
+`coverage`. One all-bare patch and one solid patch per dot gray are always included, whatever
+`--dither-coverages` you give.
+
+What the two dither burns on maple showed (30% power, 100 lines/cm, gray-240 dots):
+
+| Coverage | 5% | 10% | 20% | 30% | 50% | 65% | solid |
+|---|---|---|---|---|---|---|---|
+| 32 mm/s | 95 | 90 | 80 | 66 | 57 | 45 | 42 |
+| 64 mm/s | 99 | 99 | 95 | 88 | 75 | 66 | 53 |
+
+- At **32 mm/s** every dot fires: even 5% coverage shows, the steps are smooth, and repeated
+  patches agree within about 1 L\*. Above ~65% the dots merge and the patch is as dark as solid.
+- At **64 mm/s and faster**, isolated light dots fire unreliably: nothing shows below ~15–20%
+  coverage, and repeated patches disagree by up to 10 L\*. At 128 and 256 mm/s, gray-240 dots barely
+  burn at all.
+- **Full-black dots spread** a lot (20% coverage looked about 70% burned at 64 mm/s), so they make
+  coarse jumps: use the lightest burn as the dot gray.
+
+So the plan for the light gap is **one image at one setting** (32 mm/s on maple): dark and mid tones
+come from power via the tone curve, and tones between the lightest solid burn and bare wood come
+from gray-240 dots on bare wood, at the density the measured ladder calls for.
+
+#### The calibration sheet with a dither ladder
+
+To calibrate both halves in one burn, add a dither ladder to an ordinary calibration sheet:
+
+```bash
+lasercal target --out cal32.svg --speeds 32 --powers 30 --lines-per-cm 100 --levels 24 --dither-ladder 240
+```
+
+Each block then holds the gray levels *and* a ladder of gray-240 dots at 5–65% coverage, plus bare
+and solid references (one block is 31.5 × 31.5 mm; the sheet is 36.5 × 57 mm). As with the dither
+test sheet, engrave it at exactly the printed size. `fit` uses the gray levels only; the ladder rows
+(those with a `coverage`) are kept in the measurement CSV for `apply`. Building them into `apply` is
+the next step.
 
 #### Clipping glossy char
 
@@ -571,7 +604,8 @@ Generate a test sheet: one block per combination of speed × power × lines/cm.
 | `--gray-range LO,HI` | Spread the levels over this range only [0,255] |
 | `--values LIST` | Use exactly these grays as the levels, e.g. dense near white (overrides `--levels`) |
 | `--dither-dots LIST` | Make a dither test sheet: dot grays to mix with bare pixels, e.g. `240,0` (experimental) |
-| `--dither-coverages LIST` | Dot coverages in % for the dither sheet [0,5,10,20,35,50,65,80,90,95,100] |
+| `--dither-ladder GRAY` | Add a ladder of GRAY dots on bare wood to every block of a calibration sheet, e.g. `240` |
+| `--dither-coverages LIST` | Dot coverages in %; 0 and 100 are always added [test sheet: 5,10,20,35,50,65,80,90,95; ladder: 5,10,15,20,30,40,50,65] |
 | `--repeats N` | Copies of each level per block [1] |
 | `--patch-mm`, `--gap-mm` | Patch size and gap [4, 1.5] |
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |
@@ -727,7 +761,7 @@ Written by `target` and `verify make`; read by `measure`, `simulate` and `verify
 |---|---|
 | `coupon`, `speed_mm_s`, `power_pct`, `lines_per_cm` | Which block, and its settings |
 | `patch_id`, `level` | Patch and the gray it was engraved with |
-| `coverage` | Dither test sheets only: fraction of dot pixels (`L` is then the lightness of the average light) |
+| `coverage` | Dither patches only: fraction of dot pixels (`L` is then the lightness of the average light) |
 | `L` | Median relative lightness L\* |
 | `L_mad` | Robust spread of L\* within the patch (1.4826 × MAD) |
 | `n_px` | Pixels sampled |

@@ -61,6 +61,10 @@ from PIL import Image
 LAYOUT_VERSION = 3
 #: Default dot coverages for a dither test sheet.
 DITHER_COVERAGES = [0.0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.95, 1.0]
+#: Default coverages for the dither ladder on a calibration sheet: fine steps near
+#: bare wood, where the ladder fills the light gap. On maple at 32 mm/s the dots
+#: merged above ~65%, so the ladder stops there (plus the solid patch).
+LADDER_COVERAGES = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.65, 1.0]
 ARUCO_DICT_NAME = "DICT_4X4_250"
 ARUCO_DICT_ID = cv2.aruco.DICT_4X4_250
 MAX_COUPONS = 250 // 4
@@ -101,6 +105,9 @@ class TargetSpec:
     dither_dots: list[float] | None = None
     #: Fractions of dot pixels to test (0 = all bare, 1 = solid dot gray).
     dither_coverages: list[float] | None = None
+    #: Calibration sheet with a dither ladder: the gray levels *and* the dither
+    #: patches of ``dither_dots`` share each block (otherwise a dither-only test sheet).
+    dither_with_levels: bool = False
 
     def __post_init__(self) -> None:
         # Accept a single value or a list for each swept setting.
@@ -127,6 +134,8 @@ class TargetSpec:
                 raise ValueError("t_values must match values")
         if self.repeats < 1:
             raise ValueError("repeats must be >= 1")
+        if self.dither_with_levels and not self.dither_dots:
+            raise ValueError("a dither ladder needs a dot gray")
         if self.dither_dots is not None:
             if not self.dither_dots or min(self.dither_dots) < 0 or max(self.dither_dots) >= 255:
                 raise ValueError("dither dot grays must be in 0..254")
@@ -291,9 +300,14 @@ def _rect(x, y, w, h) -> list[float]:
 
 
 def dither_items(spec: TargetSpec) -> list[tuple[float, float]]:
-    """(dot gray, coverage) for every patch kind on a dither test sheet; one all-bare patch."""
-    cov = sorted(set(spec.dither_coverages or DITHER_COVERAGES))
-    items = [(255.0, 0.0)] if 0.0 in cov else []
+    """(dot gray, coverage) for every dither patch kind.
+
+    The endpoints are always there, whatever coverages were asked for: one
+    all-bare patch (255, 0) and, for each dot gray, its solid patch (coverage 1).
+    """
+    default = LADDER_COVERAGES if spec.dither_with_levels else DITHER_COVERAGES
+    cov = sorted(set(spec.dither_coverages or default) | {1.0})
+    items = [(255.0, 0.0)]
     items += [(float(d), float(c)) for d in spec.dither_dots for c in cov if c > 0]
     return items
 
@@ -301,8 +315,11 @@ def dither_items(spec: TargetSpec) -> list[tuple[float, float]]:
 def block_geometry(spec: TargetSpec) -> dict:
     """Block-local geometry (mm), shared by every block on the sheet."""
     if spec.dither_dots:
-        # Patches are (dot gray, coverage) pairs: arrange their indices.
+        # Patches are (gray, coverage) pairs: arrange their indices. Coverage None
+        # is an ordinary flat gray level (calibration sheet with a dither ladder).
         items = dither_items(spec)
+        if spec.dither_with_levels:
+            items = [(float(g), None) for g in spec.gray_values()] + items
         vals = np.arange(len(items), dtype=float)
         grid = arrange_levels(len(items), spec.repeats, spec.seed, vals=vals, reserve_first=spec.label)
         t_of = None
@@ -328,7 +345,7 @@ def block_geometry(spec: TargetSpec) -> dict:
                 {
                     "id": len(patches),
                     "level": int(v) if v.is_integer() else round(v, 3),
-                    **({"coverage": cov} if items is not None else {}),
+                    **({"coverage": cov} if items is not None and cov is not None else {}),
                     "row": r,
                     "col": c,
                     "rect": _rect(x, y, P, P),
@@ -397,8 +414,10 @@ def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
     layout = {
         "layout_version": LAYOUT_VERSION,
         "aruco_dict": ARUCO_DICT_NAME,
+        # Dither fields only appear when used, so older layouts keep their IDs.
         "spec": {k: v for k, v in asdict(spec).items()
-                 if not (k in ("dither_dots", "dither_coverages") and v is None)},
+                 if not (k in ("dither_dots", "dither_coverages") and v is None)
+                 and not (k == "dither_with_levels" and not v)},
         "sheet_size_mm": [round(W, 4), round(H, 4)],
         "frame": frame,
         "block": block,
