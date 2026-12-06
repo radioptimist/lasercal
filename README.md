@@ -12,10 +12,10 @@ with a grayscale raster mode.
 ![Predicted engraving with and without correction](examples/astronaut_preview.png)
 
 > **Status:** every command works end to end and is covered by tests, including full
-> *target → simulated engraving → photo → measure → fit → verify* round trips. The **first real burn**
-> (maple, xTool P2) has been measured successfully, and it taught us a lot (see
-> [Lessons from the first real burn](#lessons-from-the-first-real-burn)). Profiles from real material are
-> not yet validated with `verify`, so treat early results as part of the experiment, and please report
+> *target → simulated engraving → photo → measure → fit → verify* round trips. **Two real burns** on
+> maple (xTool P2) have been measured, and they taught us a lot (see
+> [Lessons from the real burns](#lessons-from-the-real-burns)). Profiles from real material are not
+> yet validated with `verify`, so treat early results as part of the experiment, and please report
 > what you find.
 
 ---
@@ -40,7 +40,7 @@ with a grayscale raster mode.
 7. [The simulator](#the-simulator)
 8. [File formats](#file-formats)
 9. [Troubleshooting](#troubleshooting)
-10. [Lessons from the first real burn](#lessons-from-the-first-real-burn)
+10. [Lessons from the real burns](#lessons-from-the-real-burns)
 11. [The math, briefly](#the-math-briefly)
 12. [Limitations and open questions](#limitations-and-open-questions)
 13. [Development](#development)
@@ -322,12 +322,15 @@ Wrote meas.csv
    photo pixels. Pale, low-contrast markers are handled: if the standard detector misses some, it retries
    with wider thresholds, the blue channel and smoothing, keeping only marker IDs that exist in the
    layout.
-2. Checks the QR code against the layout file.
-3. Resamples the sheet onto a straight grid at 20 px/mm, **in linear light**.
-4. Fits a smooth lighting model to the bare material between and around the patches, and divides
+2. Resamples the sheet onto a straight grid at 20 px/mm, **in linear light**.
+3. **Finds each block by its own pattern of patches.** A smudged or missing marker, or a sheet that
+   isn't quite flat, can leave a block a millimetre or two from where the markers predict, so each
+   block is measured where its pattern actually is (searching ±5 mm). Shifts over 1 mm are reported.
+4. Checks the QR code against the layout file.
+5. Fits a smooth lighting model to the bare material between and around the patches, and divides
    it out. This removes lamp gradients and vignetting.
-5. Samples the central 45% of each patch of each block and reports its lightness L\* (bare material = 100) and
-   the spread.
+6. Samples the central 45% of each patch of each block and reports its lightness L\* (bare
+   material = 100) and the spread.
 
 #### Check the debug overlay
 
@@ -342,9 +345,11 @@ Wrote meas.csv
 |---|---|---|
 | *pixels are clipped* | Highlights are saturated, so the white reference is wrong | Lower exposure, re-shoot |
 | *gaps between patches are X L\* darker than the unburned margin* | XCS is firing the tube for white pixels, or smoke stained the surface | Clean the surface; if it persists, see [Troubleshooting](#gap-warning-xcs-firing-on-white) |
-| *lighting varies Nx across the coupon* | Strong light gradient | More diffuse light |
+| *lighting varies Nx across the sheet* | Strong light gradient | More diffuse light |
 | *background scatter* | Glare, texture or uneven light the model can't remove | Diffuse light, avoid glare |
 | *markers disagree by X mm* | Lens distortion, or a warped or curled sheet | Shoot from further away / flatten the material |
+| *block #N found X mm from where the markers put it* | A smudged or missing marker, or a sheet that isn't flat. The block was measured where it was found | Usually fine; clean the markers if it's large |
+| *block #N couldn't be located by its pattern* | The block was measured where the markers put it, which may be off | Check the overlay; re-shoot |
 | *only N photo px per mm* | Too little resolution | Move closer or use a higher resolution |
 | *QR says layout … but the layout file is …* | Wrong `--layout` file | Use the layout that matches this sheet |
 
@@ -371,9 +376,12 @@ For each coupon, `fit`:
    monotone interpolant through it.
 3. Finds the **dead zone** (grays where the tube doesn't fire) and **saturation** (grays below
    which it can't get darker), and makes both exactly flat.
-4. Determines the **usable range** between them, and builds the inverse lookup table.
-5. Counts **distinguishable tones**: the usable range divided by the smallest step that's both
-   visible (2.3 L\*) and real (twice the material's patch-to-patch noise).
+4. Detects a **light gap**: a jump from the lightest burn straight to bare material, with no
+   measured tones in between (see [below](#the-light-gap)).
+5. Determines the **usable range** between them, and builds the inverse lookup table.
+6. Counts **distinguishable tones**: the usable range divided by the smallest step that's both
+   visible (2.3 L\*) and real (twice the material's patch-to-patch noise), plus bare material if
+   there's a light gap.
 
 Outputs, for several blocks:
 
@@ -409,6 +417,24 @@ every tone, while a logo doesn't.
 - **Right:** the correction table. It maps desired lightness (as a percentage of the usable
   range) to the gray to send to XCS. The jump at 100% is deliberate: pure white maps to gray 255,
   so the tube never flickers at its threshold in highlights.
+
+#### The light gap
+
+On real XCS burns, every gray except near-white burns at least a little, and burning stops abruptly
+a few grays below white: at about gray 250 at 30% power and 253 at 60%. Below that cutoff the
+lightest burn depends mostly on **speed** (on maple: L\* ~45 at 64 mm/s, ~63 at 128, ~80 at 256).
+So tones between that lightest burn and bare wood can't be reached in grayscale mode.
+
+When `fit` sees that jump (the last step into bare material is bigger than both 12 L\* and four
+times the noise), it:
+
+- says so: *"no measured tones between L\* 45 (gray 250) and bare material (gray 253)"*;
+- stops the usable range at the lightest burn, so nothing is ever aimed into the gap;
+- keeps pure white mapped to gray 255 (left bare);
+- records the gap in the profile (`light_gap`) and shades it in the fit plot ("jump").
+
+To get paler highlights, use a faster speed. To check whether a jump is truly a jump rather than a
+steep slope, measure grays between the two levels it names (`target --values`).
 
 #### Clipping glossy char
 
@@ -447,6 +473,7 @@ It passes when every step is within max(2.3 L\*, 2σ). On a fail it names the ki
 | **curve shape** | The curve itself is off somewhere |
 
 Any fail means the profile doesn't match this material under these conditions: recalibrate.
+If the profile has a light gap, the wedge's white step is expected to come out as bare material.
 
 ![Verification report](examples/verify/drifted_board_report.png)
 
@@ -483,6 +510,11 @@ What `apply` does, in order (the order matters because the correction is nonline
 
 Then in XCS: import the PNG, **type in the printed size**, choose Grayscale mode, use the profile's
 speed, power and lines/cm, and leave all image adjustments at neutral.
+
+**With a light gap,** pure white stays bare, and every other tone is mapped into the burnable range
+(from the darkest tone up to the lightest burn). So a nearly-white highlight burns at the lightest
+burn, not as a faint tint. `--white` sets how pale an input must be to count as white: for example,
+`--white 92` leaves everything at L\* 92 or above bare.
 
 **Tone controls:**
 
@@ -633,6 +665,8 @@ lasercal simulate --layout sweep.layout.json --out fake.jpg \
 | `--seed N` | Noise/texture seed [0] |
 | `--threshold-pct P` | Tube firing threshold, % power [10] |
 | `--xcs-min-power-pct P` | Power XCS commands for white pixels (tests the gap warning) [0] |
+| `--xcs-floor-pct P` | Minimum power for every gray below the white cutoff, like real XCS [0] |
+| `--xcs-white-cutoff G` | Grays at or above this don't fire at all, e.g. 251 (with the floor, this makes a light gap) [none] |
 | `--e0 E` | Burn energy scale, J/mm² [0.5; raise it for a less sensitive board] |
 | `--k K` | Burn steepness [1.5] |
 | `--beta B` | Speed-efficiency exponent: > 0 makes slow passes slightly less efficient per joule [0.15] |
@@ -681,6 +715,7 @@ Written by `target` and `verify make`; read by `measure`, `simulate` and `verify
 
 `meas.json` holds per-block diagnostics (most are sheet-wide, so they repeat): markers used, reprojection error, photo px/mm, QR
 contents and match, gap-minus-margin L\*, background scatter, lighting range, clipped fraction,
+each block's shift from the marker-predicted position (`block_shift_mm`) and pattern-match score,
 the homography, and warnings.
 
 ### Profile JSON
@@ -699,6 +734,7 @@ Written by `fit`; read by `apply` and `verify`.
   "forward_curve": { "g": [0, 1, ..., 255], "L": [...] }, // smooth profile at every gray
   "knots": { "g": [...], "L": [...] },
   "zones": { "saturation_g": [0, 13], "dead_zone_g": [215, 255] },
+  "light_gap": null,  // or {"g_floor": 250, "L_floor": 45.2, "g_white": 253, "L_white": 99.6}
   "usable_range": { "L_min": 28.3, "L_max": 100.1, "g_min": 13, "g_max": 215, "dL": 71.8,
                     "clipped": {} },
   "noise": { "repeat_sd_L": 0.18, "plateau_tol_L": 0.5 },
@@ -782,7 +818,9 @@ misweights color in the lightness calculation; this is minor for brown burns, bu
 
 ---
 
-## Lessons from the first real burn
+## Lessons from the real burns
+
+### Burn 1
 
 Three coupons on maple (64, 128, 256 mm/s at 60% power, 100 lines/cm), photographed with a phone in
 direct sun:
@@ -798,6 +836,23 @@ direct sun:
 - **Capture noise dominated:** repeat patches differed by 3–4 L\* (direct sun, relief shadows, phone
   HDR+), which limited the usable tone count to 7–11. Diffuse light or a scanner should do much better.
 
+### Burn 2
+
+One 6-block sheet on maple (64, 128, 256 mm/s × 30% and 60%, 100 lines/cm), with 12 of each block's
+24 levels packed into grays 230–255:
+
+- **The light end is a true jump.** At 30% power gray 248 still burns and 250 is bare; at 60%, 250
+  burns and 253 is bare. That's consistent with XCS switching the tube off once the commanded power
+  drops below about 0.7%.
+- **The lightest burn depends on speed, not power:** L\* ~45–49 at 64 mm/s, ~63 at 128 mm/s,
+  ~77–83 at 256 mm/s, at both 30% and 60%. Faster is the way to paler highlights.
+- **Most tonal change happens between grays ~124 and ~228;** grays 230–248 all give the lightest burn.
+- **Slower, lower-power settings burn darker at the dark end** than faster, higher-power ones with
+  the same nominal energy, so power and speed don't trade evenly.
+- **A smudged marker shifted the blocks.** On the first photo, smoke on one marker left only three
+  readable, and blocks came out up to 2.6 mm from where the markers predicted. `measure` now finds
+  each block by its own pattern. Cleaning the sheet and re-shooting gave all four markers.
+
 ## The math, briefly
 
 Full derivations are in each module's docstring.
@@ -806,12 +861,18 @@ Full derivations are in each module's docstring.
   so the bare material is modeled as log Y(u,v) = Σ c<sub>ij</sub> u<sup>i</sup>v<sup>j</sup> + δ·1[gap].
   This is a low-order polynomial, fit robustly (iteratively reweighted least squares with Tukey's
   biweight). The term δ measures the gap-vs-margin white difference without biasing the lighting fit.
+- **Block alignment** (`measure.py`): normalised cross-correlation of each block's expected darkness
+  pattern with the rectified sheet, within ±5 mm, with a parabolic sub-pixel peak. The absolute
+  correlation is used, so lightening materials align too.
 - **Profile fit** ([`fit.py`](lasercal/fit.py)):
   - Weighted pool-adjacent-violators (the exact L2 projection onto monotone sequences).
   - Plateau merging within max(0.5, 2.5σ/√n).
   - A PCHIP (Fritsch–Carlson) interpolant through the block knots, which is monotone with no overshoot.
   - Inversion restricted to the usable range.
-  - Tones = 1 + ΔL\* / max(2.3, 2σ).
+  - Without repeats, σ is estimated from each level's deviation from the line through its neighbours
+    (median absolute deviation).
+  - A light gap is a final step into bare material larger than max(12, 4σ); the curve stops below it.
+  - Tones = 1 + ΔL\* / max(2.3, 2σ), plus 1 for bare material across a light gap.
 - **Apply** ([`apply.py`](lasercal/apply.py)):
   - Lanczos resize of linear luminance.
   - L<sub>target</sub> = L<sub>min</sub> + (L<sub>max</sub> − L<sub>min</sub>)·t.
@@ -822,8 +883,8 @@ Full derivations are in each module's docstring.
 
 ## Limitations and open questions
 
-- **Not yet validated on real engravings.** Everything is tested against the simulator. Real wood is
-  noisier, char can be glossy, and phones process images.
+- **Validated only lightly on real engravings** (two maple burns so far). Real wood is noisier than
+  the simulator, char can be glossy, and phones process images.
 - **XCS internals are unverified:** how it maps gray to power (an assumption that doesn't matter,
   because calibration is end to end), whether it honours PNG DPI (so always type the size in),
   how it resamples, and whether it fires on white pixels (`measure` checks).
@@ -832,11 +893,12 @@ Full derivations are in each module's docstring.
   high speed. That's where slower speeds might genuinely help; a detail test pattern would show it.
 - **Scaling the sheet** in XCS is fine for measurement (they're located by their markers), but
   the profile applies to the scale it was engraved at.
-- **QR codes on real burns** haven't decoded yet (pale fiducials). They're only a safety check for
+- **QR codes on real burns** haven't decoded yet, even on the second burn's darker fiducials. They're only a safety check for
   the layout file, so measurement works without them.
 - **Settings are part of the profile.** A different lines/cm, focus, number of passes, or XCS image
   adjustment means you need a new calibration.
-- **Possible future work:** a detail/resolution test pattern; pre-dithered output at
+- **Possible future work:** bridging the light gap by mixing lightest-burn and bare pixels; a
+  detail/resolution test pattern; pre-dithered output at
   1 pixel = 1 scan line, calibrated with the same loop, to account for dot gain; a phone app.
 
 ---

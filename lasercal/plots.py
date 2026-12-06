@@ -62,7 +62,8 @@ def plot_fit(fit: CurveFit, path: Path, title: str | None = None) -> None:
     hi = max(fit.patch_L.max(), fit.forward(g).max())
     pad = 0.06 * (hi - lo + 1)
 
-    for zone, name in ((fit.saturation, "saturated"), (fit.dead_zone, "tube not firing")):
+    gap = (fit.light_gap["g_floor"], fit.light_gap["g_white"]) if fit.light_gap else None
+    for zone, name in ((fit.saturation, "saturated"), (fit.dead_zone, "tube not firing"), (gap, "jump")):
         if zone:
             a1.axvspan(zone[0], zone[1], color=ZONE, lw=0, zorder=0)
             a1.text((zone[0] + zone[1]) / 2, hi + pad * 0.6, name, ha="center", va="center",
@@ -190,6 +191,8 @@ def plot_apply_preview(res, profile: dict, path: Path) -> None:
     ur = profile["usable_range"]
     naive = predict_L(profile, np.round(color.lstar_to_gray8(Lr)))
     corr = ur["L_min"] + (ur["L_max"] - ur["L_min"]) * Lr / 100
+    if profile.get("light_gap"):  # pure white stays bare, across the gap
+        corr[-1 if profile["direction"] == "darkens" else 0] = profile["light_gap"]["L_white"]
     ax.plot(Lr, naive, color=ORANGE, lw=2, label="as-is")
     ax.plot(Lr, corr, color=BLUE, lw=2, label="lasercal")
     ax.set_xlabel("image lightness L*")

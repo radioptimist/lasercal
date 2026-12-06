@@ -110,3 +110,16 @@ def test_cli_make_and_check(tmp_path):
     summary = json.loads((tmp_path / "rep.json").read_text())["summary"]
     assert summary["passed"] is True
     assert (tmp_path / "rep.png").exists()
+
+
+def test_light_gap_profile_verifies(tmp_path):
+    xcs = get_material("basswood", xcs_floor_pct=20, xcs_white_cutoff=251)
+    vals = np.array([0, 21, 41, 62, 83, 104, 124, 145, 166, 187, 207, 228,
+                     230, 232, 235, 237, 239, 241, 244, 246, 248, 250, 253, 255], float)
+    g = np.repeat(vals, 2)
+    L = xcs.true_curve(SPEED, POWER, LPC, g) + 0.3 * np.random.default_rng(0).standard_normal(g.size)
+    prof = profile_from_fit(fit_curve(g, L, {"speed_mm_s": SPEED, "power_pct": POWER, "lines_per_cm": LPC}, 4))
+    assert prof["light_gap"]
+    layout = make_verify_target(prof, tmp_path / "v.svg", steps=10)
+    rep = check(layout, xcs, seed=4)
+    assert rep.passed, rep.summary()

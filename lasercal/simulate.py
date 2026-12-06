@@ -13,6 +13,14 @@ commanded power between an optional floor and the job's power setting::
 
     P_cmd(g) = P_min + (P_max - P_min) (1 - g / 255)              [% of tube]
 
+Optionally, as measured on real XCS burns, every non-white gray gets at least a
+floor power, and grays at or above a cutoff are treated as white (no firing)::
+
+    P_cmd(g) = max(P_floor, P_cmd(g))   for g <  g_cut
+    P_cmd(g) = 0                        for g >= g_cut
+
+This produces a jump from the lightest burn straight to bare material.
+
 The glass CO2 tube does not lase below a threshold drive ``P_th``. Above it,
 output rises linearly (the standard laser characteristic, output proportional
 to pump excess), reaching full tube power at 100 %. The output follows the
@@ -82,6 +90,8 @@ class MaterialModel:
     tube_watts: float = 55.0
     threshold_pct: float = 10.0  # tube does not fire below this commanded %
     xcs_min_power_pct: float = 0.0  # power XCS commands for white pixels
+    xcs_floor_pct: float = 0.0  # minimum power for every gray below the cutoff
+    xcs_white_cutoff: float | None = None  # grays >= this don't fire at all (None: no cutoff)
     tau_s: float = 1e-3  # tube response time constant
     E0: float = 0.5  # J/mm^2 at which D = 1 - 1/e
     k: float = 1.5  # steepness of the burn response
@@ -118,7 +128,12 @@ class MaterialModel:
 
     def commanded_power(self, g, power_pct):
         g = np.asarray(g, dtype=float)
-        return self.xcs_min_power_pct + (power_pct - self.xcs_min_power_pct) * (1.0 - g / 255.0)
+        P = self.xcs_min_power_pct + (power_pct - self.xcs_min_power_pct) * (1.0 - g / 255.0)
+        if self.xcs_white_cutoff is not None:
+            P = np.where(g < self.xcs_white_cutoff, np.maximum(P, self.xcs_floor_pct), 0.0)
+        elif self.xcs_floor_pct > 0:
+            P = np.maximum(P, self.xcs_floor_pct)
+        return P
 
     @property
     def burn_ratio(self) -> float:

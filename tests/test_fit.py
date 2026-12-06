@@ -147,3 +147,34 @@ def test_round_trip_light_end_coupon():
     Lt = np.array(truth["coupons"][0]["L_true"])
     gi = np.arange(150, 256)
     assert np.abs(fit.forward(gi) - Lt[gi]).max() < 1.5
+
+
+XCS_LIKE = dict(xcs_floor_pct=20, xcs_white_cutoff=251)  # as measured on real XCS burns
+DENSE_WHITE = np.array([0, 21, 41, 62, 83, 104, 124, 145, 166, 187, 207, 228,
+                        230, 232, 235, 237, 239, 241, 244, 246, 248, 250, 253, 255], float)
+
+
+def test_light_gap_is_detected_and_never_targeted():
+    from lasercal.simulate import get_material
+
+    m = get_material("basswood", **XCS_LIKE)
+    L = m.true_curve(128, 60, 100, DENSE_WHITE) + 0.4 * np.random.default_rng(1).standard_normal(DENSE_WHITE.size)
+    fit = fit_curve(DENSE_WHITE, L)
+    gap = fit.light_gap
+    assert gap and gap["g_floor"] == 250 and gap["g_white"] == 253
+    floor = m.true_curve(128, 60, 100, [250])[0]
+    assert abs(gap["L_floor"] - floor) < 1.5 and gap["L_white"] > 98
+    assert abs(fit.L_max - gap["L_floor"]) < 1e-6  # usable range stops at the lightest burn
+    assert fit.g_hi <= 250 + 1e-6
+    assert fit.lut[255] == 255 and fit.lut[254] <= 250 + 1e-6
+    f = fit.forward(np.arange(256))
+    assert not np.any((f > gap["L_floor"] + 0.5) & (f < gap["L_white"] - 0.5))  # nothing inside the gap
+    assert any("no measured tones between" in w for w in fit.warnings)
+    prof = profile_from_fit(fit)
+    assert prof["light_gap"]["g_white"] == 253
+
+
+def test_no_light_gap_on_a_smooth_material():
+    for speed, power in ((100, 30), (200, 50), (400, 60)):
+        g, L, _ = synth(speed=speed, power=power)
+        assert fit_curve(g, L).light_gap is None

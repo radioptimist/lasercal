@@ -141,6 +141,10 @@ def analyse_wedge(patches: list[dict], layout: dict, jnd: float = JND) -> Verify
     n = np.array([(pt == x).sum() for x in ts])
     g = np.array([pg[pt == x][0] for x in ts])
     target = ur["L_min"] + ts * (ur["L_max"] - ur["L_min"])
+    gap = v["profile"].get("light_gap")
+    if gap:  # the unburned end of the wedge is bare material, across the light gap
+        unburned_t = 1.0 if v["profile"]["direction"] == "darkens" else 0.0
+        target = np.where(ts == unburned_t, gap["L_white"], target)
 
     var = sd[np.isfinite(sd)] ** 2
     sigma = float(np.sqrt(var.mean())) if var.size else 0.0

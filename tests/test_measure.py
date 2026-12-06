@@ -46,6 +46,7 @@ def test_measure_matches_truth(layout, capture, tol):
         assert r.qr_hash_ok
         assert r.n_markers == 4
         assert abs(r.gap_dL) < 0.5
+        assert np.hypot(*r.shift_mm) < 0.25  # blocks are where the markers say
         assert not r.warnings, r.warnings
     assert results[1].settings == {"speed_mm_s": 400, "power_pct": 50, "lines_per_cm": 100}
 
@@ -191,3 +192,22 @@ def test_two_sheets_share_one_photo():
             assert r.qr_hash_ok
             err = [p["L"] - true_L[r.index][p["level"]] for p in r.patches]
             assert np.abs(err).max() < 1.5
+
+
+def test_blocks_displaced_from_the_layout_are_found(layout):
+    """The engraving's blocks sit away from where the markers predict (as on the
+    second real burn): measure must find them by their pattern and say so."""
+    import copy
+
+    engraved = copy.deepcopy(layout)
+    moves = {0: (1.2, -1.6), 1: (-0.7, 0.9)}
+    for cp in engraved["coupons"]:
+        dx, dy = moves[cp["index"]]
+        cp["offset_mm"] = [cp["offset_mm"][0] + dx, cp["offset_mm"][1] + dy]
+    img, truth = simulate(engraved, get_material("basswood"), get_camera("phone", **SMALL), seed=8)
+
+    results, _ = measure_image(img, layout)  # measured with the *original* layout
+    for r in results:
+        assert np.allclose(r.shift_mm, moves[r.index], atol=0.15), (r.index, r.shift_mm)
+    assert np.abs(errors(results, truth)).max() < 1.5
+    assert any("found 2.0 mm from where the markers put it" in w for w in results[0].warnings)

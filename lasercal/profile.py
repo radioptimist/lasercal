@@ -16,6 +16,7 @@ Schema (``schema_version`` 1)::
       "forward_curve": {"g": [0..255], "L": [...]},
       "knots": {"g": [...], "L": [...]},
       "zones": {"saturation_g": [a, b] | null, "dead_zone_g": [a, b] | null},
+      "light_gap": {"g_floor", "L_floor", "g_white", "L_white"} | null,
       "usable_range": {"L_min", "L_max", "g_min", "g_max", "dL", "clipped"},
       "noise": {"repeat_sd_L", "plateau_tol_L"},
       "fit_quality": {"rmse_L", "max_abs_resid_L", "tones"},
@@ -86,6 +87,7 @@ def profile_from_fit(fit: CurveFit, metadata: dict | None = None) -> dict:
             "saturation_g": _r(fit.saturation) if fit.saturation else None,
             "dead_zone_g": _r(fit.dead_zone) if fit.dead_zone else None,
         },
+        "light_gap": {k: _r(v) for k, v in fit.light_gap.items()} if fit.light_gap else None,
         "usable_range": {
             "L_min": _r(fit.L_min), "L_max": _r(fit.L_max),
             "g_min": _r(fit.g_lo), "g_max": _r(fit.g_hi),

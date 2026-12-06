@@ -79,7 +79,26 @@ range divided by the smallest step that is both visible and real::
     tones = 1 + (L_max - L_min) / step
 
 On grainy material the repeat noise ``sigma`` sets the step, so tones the
-material cannot hold reliably are not counted.
+material cannot hold reliably are not counted. If there is a light gap (section
+8), bare material counts as one more tone.
+
+8. The light gap
+----------------
+Real XCS burns showed that every non-white gray burns at least a little, and
+burning stops abruptly a few grays below white. So the last step into the
+unburned plateau can be a *jump*: from the lightest burn ``L_floor`` (at gray
+``g_floor``) straight to bare material (at ``g_white``). Levels within
+``max(2, 2 sigma)`` of bare material count as unburned; if the step from the
+level below them exceeds ``max(12, 4 sigma)`` L*, the profile treats the tones
+in between as *unmeasured*:
+
+* the smooth curve stops at ``g_floor``; above it the forward curve holds
+  ``L_floor`` until ``g_white``, then bare material;
+* the usable range ends at ``L_floor``, so ``apply`` never targets the gap;
+* pure white still maps to gray 255 (left bare).
+
+With coarse levels a steep slope can look like a jump, so the warning suggests
+measuring grays between ``g_floor`` and ``g_white`` to check.
 """
 
 from __future__ import annotations
@@ -94,6 +113,7 @@ from scipy.interpolate import PchipInterpolator
 
 
 G_DENSE = np.linspace(0, 255, 255 * 8 + 1)
+GAP_MIN_L = 12.0  # smallest final step into white treated as a light gap (section 8)
 JND = 2.3  # just-noticeable difference in L*
 
 
@@ -159,16 +179,22 @@ class CurveFit:
     rmse: float
     max_resid: float
     warnings: list[str] = field(default_factory=list)
+    light_gap: dict | None = None  # {g_floor, L_floor, g_white, L_white}, see section 8
 
     def forward(self, g) -> np.ndarray:
-        """Smooth monotone f(g) in L* units."""
+        """Smooth monotone f(g) in L* units (a step to bare material across a light gap)."""
         g = np.clip(np.asarray(g, float), 0, 255)
         if len(self.knots_g) == 1:
-            return np.full_like(g, self.knots_L[0])
-        z = PchipInterpolator(self.knots_g, self.direction * self.knots_L, extrapolate=False)(
-            np.clip(g, self.knots_g[0], self.knots_g[-1])
-        )
-        return self.direction * z
+            out = np.full_like(g, self.knots_L[0])
+        else:
+            z = PchipInterpolator(self.knots_g, self.direction * self.knots_L, extrapolate=False)(
+                np.clip(g, self.knots_g[0], self.knots_g[-1])
+            )
+            out = self.direction * z
+        if self.light_gap:
+            gap = self.light_gap
+            out = np.where(g >= gap["g_white"], gap["L_white"], np.where(g > gap["g_floor"], gap["L_floor"], out))
+        return out
 
     def inverse(self, L) -> np.ndarray:
         """g = f^{-1}(L) within the usable range (L clipped to [L_min, L_max])."""
@@ -181,7 +207,7 @@ class CurveFit:
 
     def tones(self, jnd: float = JND) -> float:
         """Distinguishable tones in the usable range (module docstring, section 7)."""
-        return 1.0 + self.dL / max(jnd, 2.0 * self.sigma)
+        return 1.0 + self.dL / max(jnd, 2.0 * self.sigma) + (1.0 if self.light_gap else 0.0)
 
 
 def inverse_from_curve(g, L, direction, g_lo, g_hi, L_target) -> np.ndarray:
@@ -260,10 +286,29 @@ def fit_curve(
     for a, b, v, _ in blocks:
         iso[a:b] = s * v
 
+    # Light gap (section 8): a jump from the last burned block to the unburned plateau.
+    # Blocks within max(2, 2 sigma) of the top count as unburned (noise can split
+    # that plateau); the jump is measured from the block just below them.
+    light_gap = None
+    top = blocks[-1][2]
+    k = len(blocks) - 1
+    while k > 0 and blocks[k - 1][2] >= top - max(2.0, 2 * sigma):
+        k -= 1
+    if k >= 1 and top - blocks[k - 1][2] > max(GAP_MIN_L, 4 * sigma):
+        blocks = blocks[:k] + [_merge(blocks, range(k, len(blocks)))]
+        white, floor = blocks[-1], blocks[-2]
+        light_gap = {
+            "g_floor": float(levels[white[0] - 1]), "L_floor": float(s * floor[2]),
+            "g_white": float(levels[white[0]]), "L_white": float(s * white[2]),
+        }
+    curve_blocks = blocks[:-1] if light_gap else blocks
+    for a, b, v, _ in blocks:
+        iso[a:b] = s * v
+
     # Knots.
     kg, kz = [], []
-    for j, (a, b, v, w) in enumerate(blocks):
-        if j in (0, len(blocks) - 1):
+    for j, (a, b, v, w) in enumerate(curve_blocks):
+        if j in (0, len(curve_blocks) - 1):
             pts = [levels[a], levels[b - 1]] if b - a > 1 else [levels[a]]
         else:
             pts = [float(np.average(levels[a:b], weights=n[a:b]))]
@@ -276,7 +321,7 @@ def fit_curve(
     # Zones.
     first, last = blocks[0], blocks[-1]
     g_lo = float(levels[first[1] - 1])
-    g_hi = float(levels[last[0]])
+    g_hi = light_gap["g_floor"] if light_gap else float(levels[last[0]])
     saturation = (float(levels[0]), g_lo) if first[1] - first[0] > 1 else None
     dead_zone = (g_hi, float(levels[-1])) if last[1] - last[0] > 1 else None
     if len(blocks) == 1:
@@ -286,12 +331,12 @@ def fit_curve(
         coupon=coupon, settings=dict(settings or {}), direction=s, levels=levels, L_mean=mean, L_sd=sd, n=n,
         patch_g=g, patch_L=L, sigma=sigma, tol=float(tol), iso=iso, knots_g=kg, knots_L=s * kz,
         g_lo=g_lo, g_hi=g_hi, saturation=saturation, dead_zone=dead_zone, L_min=0.0, L_max=0.0,
-        clipped={}, lut=np.zeros(256), rmse=0.0, max_resid=0.0, warnings=warnings,
+        clipped={}, lut=np.zeros(256), rmse=0.0, max_resid=0.0, warnings=warnings, light_gap=light_gap,
     )
 
     L_lo, L_hi = float(fit.forward(g_lo)), float(fit.forward(g_hi))
     fit.L_min, fit.L_max = min(L_lo, L_hi), max(L_lo, L_hi)
-    L_unburned = L_hi  # g_hi side is always the no-burn side
+    L_unburned = light_gap["L_white"] if light_gap else L_hi  # the g_hi side is the no-burn side
 
     if clip_dark is not None and clip_dark > fit.L_min:
         fit.clipped["dark"] = float(clip_dark)
@@ -312,8 +357,8 @@ def fit_curve(
     t = np.arange(256) / 255.0
     lut = fit.inverse(fit.L_min + t * (fit.L_max - fit.L_min))
     unburned_end = 255 if s > 0 else 0
-    if abs(L_unburned - (fit.L_max if s > 0 else fit.L_min)) < 1e-9:
-        lut[unburned_end] = 255.0
+    if light_gap or abs(L_unburned - (fit.L_max if s > 0 else fit.L_min)) < 1e-9:
+        lut[unburned_end] = 255.0  # pure white (or slate's darkest) stays bare
     fit.lut = lut
 
     pred = fit.forward(levels)
@@ -330,7 +375,15 @@ def fit_curve(
             + " (glossy char reading light?): consider --clip-dark"
         )
 
+    if light_gap:
+        warnings.append(
+            f"no measured tones between L* {light_gap['L_floor']:.0f} (gray {light_gap['g_floor']:.0f}) and bare "
+            f"material (gray {light_gap['g_white']:.0f}): highlights will be one or the other. To check whether "
+            f"that's a true jump, measure grays between {light_gap['g_floor']:.0f} and {light_gap['g_white']:.0f}"
+        )
     steps = np.abs(np.diff(mean))
+    if light_gap:
+        steps[np.searchsorted(levels, light_gap["g_floor"])] = 0.0  # already reported as the gap
     j = int(np.argmax(steps))
     if steps[j] > 20.0:  # a genuine jump, not just a steep stretch between levels
         warnings.append(

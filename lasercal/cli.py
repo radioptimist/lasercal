@@ -75,6 +75,8 @@ def cmd_simulate(a: argparse.Namespace) -> int:
         seed=a.seed,
         threshold_pct=a.threshold_pct,
         xcs_min_power_pct=a.xcs_min_power_pct,
+        xcs_floor_pct=a.xcs_floor_pct,
+        xcs_white_cutoff=a.xcs_white_cutoff,
         E0=a.e0,
         k=a.k,
         beta=a.beta,
@@ -208,6 +210,11 @@ def cmd_apply(a: argparse.Namespace) -> int:
     if a.preview:
         print(f"      {a.preview}")
     print(f"Tones mapped into L* {ur['L_min']:.1f}..{ur['L_max']:.1f} (gray {ur['g_min']:.0f}..{ur['g_max']:.0f}).")
+    if prof.get("light_gap"):
+        gp = prof["light_gap"]
+        print(f"Light gap: this setting jumps from L* {gp['L_floor']:.0f} straight to bare material, so pure white "
+              "stays bare and everything else burns at least that dark. Raise --white to choose how pale an input "
+              "counts as white.")
     print("In XCS:")
     print(f"  size      {res.width_mm:.2f} x {res.height_mm:.2f} mm  (type it in; don't rely on DPI)")
     print("  mode      Grayscale; brightness/contrast/sharpness at neutral (as during calibration)")
@@ -324,6 +331,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--threshold-pct", type=float, help="tube firing threshold, %% power")
     s.add_argument("--xcs-min-power-pct", type=float, help="power XCS commands for white pixels")
+    s.add_argument("--xcs-floor-pct", type=float, help="minimum power for every gray below the white cutoff")
+    s.add_argument("--xcs-white-cutoff", type=float, help="grays at or above this don't fire (e.g. 251)")
     s.add_argument("--e0", type=float, help="burn energy scale E0, J/mm^2")
     s.add_argument("--k", type=float, help="burn response steepness")
     s.add_argument("--beta", type=float, help="speed-efficiency exponent (0 = pure energy law)")

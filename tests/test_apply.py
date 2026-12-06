@@ -127,3 +127,29 @@ def test_cli_run(tmp_path):
     assert out.info["dpi"][0] == pytest.approx(254, abs=0.1)
     assert (tmp_path / "prev.png").exists()
     assert res.width_mm == pytest.approx(45) and res.height_mm == pytest.approx(30)
+
+
+def test_light_gap_white_stays_bare_and_the_rest_is_linear():
+    from lasercal.simulate import get_material
+
+    m = get_material("basswood", xcs_floor_pct=20, xcs_white_cutoff=251)
+    vals = np.array([0, 21, 41, 62, 83, 104, 124, 145, 166, 187, 207, 228,
+                     230, 232, 235, 237, 239, 241, 244, 246, 248, 250, 253, 255], float)
+    g = np.repeat(vals, 2)
+    L = m.true_curve(128, 60, 100, g) + 0.3 * np.random.default_rng(0).standard_normal(g.size)
+    prof = profile_from_fit(fit_curve(g, L, {"speed_mm_s": 128, "power_pct": 60, "lines_per_cm": 100}, 0))
+    gap = prof["light_gap"]
+    assert gap
+
+    steps = 12
+    t = np.repeat(np.linspace(0, 1, steps), 40)[None, :].repeat(200, axis=0)
+    gray, _, _ = correct(t, prof, dither=True, seed=2)
+    assert np.all(gray[:, -40:] == 255)  # pure white: bare
+    assert gray[:, :-40].max() <= gap["g_floor"] + 1  # everything else stays in the burnable range
+    Lout = engraved_L(m, gray, 128, 60, 100).reshape(steps, 40).mean(axis=1)
+    ur = prof["usable_range"]
+    want = ur["L_min"] + (ur["L_max"] - ur["L_min"]) * np.linspace(0, 1, steps)
+    # The simulated XCS floor puts a sharp corner in the curve at gray ~170, between
+    # measured levels 166 and 187; the smooth fit rounds it by up to ~2 L* there.
+    assert np.abs(Lout[:-1] - want[:-1]).max() < 2.5
+    assert Lout[-1] > 98

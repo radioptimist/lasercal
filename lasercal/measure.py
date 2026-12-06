@@ -10,8 +10,17 @@ Pipeline, per sheet found in the image
 3. **Rectify.** The image is decoded to *linear* RGB first, then resampled onto
    a canonical grid of ``r`` px/mm (default 20), so interpolation happens in
    light, not in gamma-encoded code values.
-4. **Read the QR** code and check that its layout hash matches the layout file.
-5. **Flat-field.** Lighting multiplies reflectance, ``Y(x,y) = I(x,y) R(x,y)``,
+4. **Align each block.** The markers fix the sheet as a whole, but a smudged or
+   missing marker, or a board that isn't perfectly flat, can leave individual
+   blocks a millimetre or more from where the markers predict. Each block is
+   therefore located by its own pattern: the expected patch darkness (from its
+   gray levels) is correlated with the rectified image (normalised
+   cross-correlation) within +/-5 mm of the predicted position, and the block
+   is measured where the correlation peaks (sub-pixel, parabolic fit). The
+   absolute correlation is used, so materials that engrave lighter (slate) align
+   too. Shifts over 1 mm are reported.
+5. **Read the QR** code and check that its layout hash matches the layout file.
+6. **Flat-field.** Lighting multiplies reflectance, ``Y(x,y) = I(x,y) R(x,y)``,
    so we model unburned material in the log domain::
 
        log Y_bg(u,v) = sum_{i+j<=d} c_ij u^i v^j  +  delta * 1[gap]
@@ -24,7 +33,7 @@ Pipeline, per sheet found in the image
    pixels (or smoke has stained the gaps). The fit is robust: iteratively
    reweighted least squares with Tukey's biweight, so dust, grain streaks and
    text anti-aliasing do not pull it. The flat field is ``F = exp(poly)``.
-6. **Sample** the central ``sample_frac`` (default 45 %) of each patch of each
+7. **Sample** the central ``sample_frac`` (default 45 %) of each patch of each
    block (one result per block, i.e. per laser setting), away
    from edge effects and tube lag. Per pixel, the relative luminance is
    ``Y / F``. The patch value is ``L* = L*(median(Y/F))``, which equals the
@@ -39,6 +48,7 @@ off are, approximately.
 
 from __future__ import annotations
 
+import copy
 import csv
 import json
 from dataclasses import dataclass, field
@@ -353,6 +363,8 @@ class CouponResult:
     px_per_mm_photo: float
     patches: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    shift_mm: tuple[float, float] = (0.0, 0.0)  # found position minus marker-predicted position
+    align_score: float | None = None  # |normalised correlation| of the block pattern
 
     @property
     def gap_dL(self) -> float:
@@ -382,6 +394,53 @@ def _read_qr(rect_lin: np.ndarray, layout: dict, r: float) -> dict | None:
     return None
 
 
+ALIGN_SEARCH_MM = 5.0
+ALIGN_MIN_SCORE = 0.25
+
+
+def _block_template(layout: dict, r: float) -> np.ndarray:
+    """Expected darkness of one block on the rectified grid: (255 - gray) / 255 per patch."""
+    bw, bh = layout["block"]["size_mm"]
+    t = np.zeros((int(round(bh * r)), int(round(bw * r))), np.float32)
+    for p in layout["block"]["patches"]:
+        x, y, w, h = p["rect"]
+        t[int(round(y * r)):int(round((y + h) * r)), int(round(x * r)):int(round((x + w) * r))] = (255 - p["level"]) / 255
+    return t
+
+
+def _parabola(a: float, b: float, c: float) -> float:
+    d = a - 2 * b + c
+    return 0.0 if d == 0 else float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+
+
+def align_blocks(Y: np.ndarray, valid: np.ndarray, layout: dict, r: float,
+                 search_mm: float = ALIGN_SEARCH_MM) -> dict[int, tuple[float, float, float]]:
+    """{block index: (dx_mm, dy_mm, |score|)} where each block's pattern is found."""
+    ref = float(np.percentile(Y[valid], 95)) if valid.any() else 1.0
+    dark = (100.0 - color.y_to_lstar(np.clip(Y / max(ref, 1e-6), 0, 2))).astype(np.float32)
+    dark[~valid] = 0
+    tmpl = _block_template(layout, r)
+    th, tw = tmpl.shape
+    m = int(round(search_mm * r))
+    out = {}
+    for cp in layout["coupons"]:
+        ox, oy = cp["offset_mm"]
+        x0, y0 = int(round(ox * r)) - m, int(round(oy * r)) - m
+        xs, ys = max(x0, 0), max(y0, 0)
+        win = dark[ys:y0 + th + 2 * m, xs:x0 + tw + 2 * m]
+        if win.shape[0] < th or win.shape[1] < tw:
+            out[cp["index"]] = (0.0, 0.0, 0.0)
+            continue
+        res = np.abs(cv2.matchTemplate(win, tmpl, cv2.TM_CCOEFF_NORMED))
+        _, score, _, (lx, ly) = cv2.minMaxLoc(res)
+        fx = _parabola(res[ly, lx - 1], res[ly, lx], res[ly, lx + 1]) if 0 < lx < res.shape[1] - 1 else 0.0
+        fy = _parabola(res[ly - 1, lx], res[ly, lx], res[ly + 1, lx]) if 0 < ly < res.shape[0] - 1 else 0.0
+        dx = (xs + lx + fx - (x0 + m)) / r
+        dy = (ys + ly + fy - (y0 + m)) / r
+        out[cp["index"]] = (dx, dy, float(score))
+    return out
+
+
 def measure_sheet(
     lin: np.ndarray,
     clip_mask: np.ndarray,
@@ -408,6 +467,16 @@ def measure_sheet(
     qr_ok = None if qr is None else (qr.get("layout_hash") == layout["layout_hash"].lower() and qr.get("index") == first)
 
     Y = rect @ color.M_RGB_TO_XYZ[1].astype(np.float32)
+
+    # Measure each block where its pattern actually is (see module docstring, step 4).
+    found = align_blocks(Y, valid, layout, r)
+    placed = copy.deepcopy(layout)
+    for cp in placed["coupons"]:
+        dx, dy, score = found[cp["index"]]
+        if score >= ALIGN_MIN_SCORE:
+            cp["offset_mm"] = [cp["offset_mm"][0] + dx, cp["offset_mm"][1] + dy]
+    layout = placed
+
     bg, gap = background_masks(layout, shape, r)
     bg &= valid
     gap &= valid
@@ -425,9 +494,11 @@ def measure_sheet(
     results = []
     for cp in layout["coupons"]:
         ox, oy = cp["offset_mm"]
+        dx, dy, score = found[cp["index"]]
         res = CouponResult(
             index=cp["index"], settings=dict(cp["settings"]), H=H, n_markers=0, reproj_rms_px=float("nan"),
             qr=qr, qr_hash_ok=qr_ok, flat=ff, clipped_frac=clipped, px_per_mm_photo=ppm_photo,
+            shift_mm=(dx, dy) if score >= ALIGN_MIN_SCORE else (0.0, 0.0), align_score=score,
         )
         for p in layout["block"]["patches"]:
             x, y, w, h = _shift(p["rect"], ox, oy)
@@ -472,6 +543,13 @@ def _check(res: CouponResult, layout: dict) -> None:
         w.append(f"lighting varies {res.flat.range_ratio:.2f}x across the sheet: use more even light")
     if res.px_per_mm_photo < 4:
         w.append(f"only {res.px_per_mm_photo:.1f} photo px per mm: get closer or use a higher resolution")
+    if res.align_score is not None and res.align_score < ALIGN_MIN_SCORE:
+        w.append(f"block #{res.index} couldn't be located by its pattern: measured where the markers put it")
+    elif np.hypot(*res.shift_mm) > 1.0:
+        w.append(
+            f"block #{res.index} found {np.hypot(*res.shift_mm):.1f} mm from where the markers put it "
+            "(a smudged or missing marker, or a sheet that isn't flat); measured where it was found"
+        )
     bad = [p["patch_id"] for p in res.patches if not np.isfinite(p["L"])]
     if bad:
         w.append(f"{len(bad)} patch(es) not measurable (outside the photo?)")
@@ -582,6 +660,8 @@ def write_results(results: list[CouponResult], layout: dict, out: Path, image_pa
                 "background_scatter_L": round(r.flat.resid_L, 3),
                 "lighting_range_ratio": round(r.flat.range_ratio, 4),
                 "clipped_fraction": round(r.clipped_frac, 5),
+                "block_shift_mm": [round(r.shift_mm[0], 3), round(r.shift_mm[1], 3)],
+                "block_align_score": None if r.align_score is None else round(r.align_score, 3),
                 "homography_mm_to_px": r.H.tolist(),
                 "warnings": r.warnings,
             }
@@ -620,6 +700,7 @@ def write_debug(path: Path, img: np.ndarray, layout: dict, results: list[CouponR
         half = sample_frac / 2
         for res in results:
             ox, oy = coupon_by_index(layout, res.index)["offset_mm"]
+            ox, oy = ox + res.shift_mm[0], oy + res.shift_mm[1]
             outline = [[ox, oy], [ox + bw, oy], [ox + bw, oy + bh], [ox, oy + bh]]
             cv2.polylines(over, [apply_h(H, outline).astype(np.int32)], True, (255, 128, 0), max(1, th // 2))
             for p in layout["block"]["patches"]:
