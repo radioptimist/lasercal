@@ -42,23 +42,34 @@ def test_layout_is_deterministic():
     assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
-def test_patches_inside_coupon_and_disjoint_from_fiducials():
-    layout = build_layout(TargetSpec())
-    g = layout["coupon"]
-    W, H = g["size_mm"]
+def test_arrangement_reserves_number_cell():
+    g = arrange_levels(16, 1, seed=0, reserve_first=True)
+    assert g[0, 0] == -1
+    assert set(np.unique(g[g >= 0])) == set(patch_levels(16))
 
-    def overlap(r1, r2):
-        return not (r1[0] + r1[2] <= r2[0] or r2[0] + r2[2] <= r1[0] or r1[1] + r1[3] <= r2[1] or r2[1] + r2[3] <= r1[1])
 
-    others = [m["rect"] for m in g["markers"]] + [g["qr_rect"], g["label_rect"]]
-    for p in g["patches"]:
-        x, y, w, h = p["rect"]
-        assert 0 <= x and x + w <= W and 0 <= y and y + h <= H
-        assert not any(overlap(p["rect"], o) for o in others)
+def _overlap(r1, r2):
+    return not (r1[0] + r1[2] <= r2[0] or r2[0] + r2[2] <= r1[0] or r1[1] + r1[3] <= r2[1] or r2[1] + r2[3] <= r1[1])
+
+
+def test_blocks_inside_sheet_and_clear_of_fiducials():
+    layout = build_layout(TargetSpec(speeds_mm_s=[64, 128, 256], powers_pct=[60, 30]))
+    W, H = layout["sheet_size_mm"]
+    frame, block = layout["frame"], layout["block"]
+    fiducials = [m["rect"] for m in frame["markers"]] + [frame["qr_rect"]]
+    nx, ny, nw, nh = block["number_rect"]
+    for cp in layout["coupons"]:
+        ox, oy = cp["offset_mm"]
+        for p in block["patches"]:
+            x, y, w, h = p["rect"]
+            r = [ox + x, oy + y, w, h]
+            assert 0 <= r[0] and r[0] + w <= W and 0 <= r[1] and r[1] + h <= H
+            assert not any(_overlap(r, f) for f in fiducials)
+            assert not _overlap(p["rect"], block["number_rect"])
 
 
 def test_rendered_sheet_markers_and_qr_decode(tmp_path):
-    spec = TargetSpec(levels=16, speeds_mm_s=[100, 300], powers_pct=[40, 80], lines_per_cm=100)
+    spec = TargetSpec(levels=16, speeds_mm_s=[100, 300], powers_pct=[40, 80], lines_per_cm=100, first_index=3)
     layout = write_target(spec, tmp_path / "sheet")
     img = render_sheet(layout, px_per_mm=8)
     img = cv2.copyMakeBorder(img, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
@@ -66,15 +77,14 @@ def test_rendered_sheet_markers_and_qr_decode(tmp_path):
     det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250))
     _, ids, _ = det.detectMarkers(img)
     assert ids is not None
-    assert sorted(ids.ravel().tolist()) == list(range(16))
+    assert sorted(ids.ravel().tolist()) == [12, 13, 14, 15]  # one frame per sheet, IDs 4*first..
 
-    cp = layout["coupons"][3]
-    ox, oy = cp["offset_mm"]
-    W, H = layout["coupon"]["size_mm"]
-    crop = img[40 + int(oy * 8) : 40 + int((oy + H) * 8), 40 + int(ox * 8) : 40 + int((ox + W) * 8)]
+    x, y, w, h = layout["frame"]["qr_rect"]
+    crop = img[40 + int((y - 3) * 8) : 40 + int((y + h + 3) * 8), 40 + int((x - 3) * 8) : 40 + int((x + w + 3) * 8)]
     text, _, _ = cv2.QRCodeDetector().detectAndDecode(crop)
     info = parse_qr_payload(text)
     assert info["index"] == 3 and info["layout_hash"] == layout["layout_hash"]
+    assert [c["index"] for c in layout["coupons"]] == [3, 4, 5, 6]
     assert layout["coupons"][3]["settings"] == {"speed_mm_s": 300, "power_pct": 80, "lines_per_cm": 100}
 
 
@@ -82,14 +92,16 @@ def test_sweep_over_speed_and_lines_per_cm():
     layout = build_layout(TargetSpec(speeds_mm_s=[100, 200, 400], powers_pct=[60], lines_per_cm=[80, 140]))
     settings = [(c["settings"]["speed_mm_s"], c["settings"]["lines_per_cm"]) for c in layout["coupons"]]
     assert settings == [(100, 80), (200, 80), (400, 80), (100, 140), (200, 140), (400, 140)]
-    W, H = layout["coupon"]["size_mm"]
-    assert layout["sheet_size_mm"][0] == pytest.approx(3 * W + 2 * layout["spec"]["sheet_gap_mm"])
-    assert layout["sheet_size_mm"][1] == pytest.approx(2 * H + layout["spec"]["sheet_gap_mm"])
+    bw, bh = layout["block"]["size_mm"]
+    step = layout["spec"]["sheet_gap_mm"]
+    offs = [c["offset_mm"] for c in layout["coupons"]]
+    assert offs[1][0] - offs[0][0] == pytest.approx(bw + step)  # columns = speeds
+    assert offs[3][1] - offs[0][1] == pytest.approx(bh + step)  # rows = lines/cm
 
 
-def test_default_coupon_is_compact():
-    W, H = build_layout(TargetSpec())["coupon"]["size_mm"]
-    assert W * H < 3500  # mm^2; the original 32-level, 8 mm design was ~11,500
+def test_shared_frame_saves_material():
+    W, H = build_layout(TargetSpec(speeds_mm_s=[64, 128, 256], powers_pct=[60, 30]))["sheet_size_mm"]
+    assert W * H < 9000  # mm^2 for 6 settings; per-coupon fiducials needed ~21,700
 
 
 def test_svg_is_valid_and_mm_sized(tmp_path):
@@ -124,7 +136,7 @@ def test_cli_gray_range(tmp_path):
 
     assert main(["target", "--out", str(tmp_path / "t.svg"), "--gray-range", "200,255", "--levels", "12"]) == 0
     layout = _json.loads((tmp_path / "t.layout.json").read_text())
-    levels = sorted({p["level"] for p in layout["coupon"]["patches"]})
+    levels = sorted({p["level"] for p in layout["block"]["patches"]})
     assert levels[0] == 200 and levels[-1] == 255 and len(levels) == 12
     assert main(["target", "--out", str(tmp_path / "u.svg"), "--gray-range", "250,255"]) == 2  # too narrow
 
@@ -138,7 +150,7 @@ def test_cli_first_coupon(tmp_path):
                  "--first-coupon", "3"]) == 0
     layout = _json.loads((tmp_path / "b.layout.json").read_text())
     assert [c["index"] for c in layout["coupons"]] == [3, 4, 5, 6]
-    assert layout["coupons"][0]["marker_ids"] == [12, 13, 14, 15]
+    assert [m["id"] for m in layout["frame"]["markers"]] == [12, 13, 14, 15]
     assert main(["target", "--out", str(tmp_path / "c.svg"), "--speeds", "1,2,3", "--first-coupon", "60"]) == 2
 
 
@@ -150,7 +162,7 @@ def test_cli_values(tmp_path):
     grays = "0,60,120,180,230,240,248,255"
     assert main(["target", "--out", str(tmp_path / "v.svg"), "--values", grays]) == 0
     layout = _json.loads((tmp_path / "v.layout.json").read_text())
-    assert sorted({p["level"] for p in layout["coupon"]["patches"]}) == [0, 60, 120, 180, 230, 240, 248, 255]
+    assert sorted({p["level"] for p in layout["block"]["patches"]}) == [0, 60, 120, 180, 230, 240, 248, 255]
     assert layout["spec"]["levels"] == 8
     assert main(["target", "--out", str(tmp_path / "d.svg"), "--values", "0,10,10"]) == 2
     assert main(["target", "--out", str(tmp_path / "e.svg"), "--values", "0,10", "--gray-range", "0,255"]) == 2

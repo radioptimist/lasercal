@@ -1,6 +1,6 @@
 # lasercal
 
-**Grayscale calibration for laser engravers.** Engrave a small test coupon, photograph it, and
+**Grayscale calibration for laser engravers.** Engrave a small test sheet, photograph it, and
 `lasercal` measures how your material actually responds to each gray level. It then pre-corrects
 your images so they engrave with **evenly spaced, predictable tones**. Sweep a few speeds or line
 densities, and it shows how much tonal range each setting gives you.
@@ -28,7 +28,7 @@ with a grayscale raster mode.
 4. [Quick start: try everything without a laser](#quick-start-try-everything-without-a-laser)
 5. [The real workflow, step by step](#the-real-workflow-step-by-step)
    - [Step 0: Plan your sweep](#step-0-plan-your-sweep)
-   - [Step 1: Generate the coupons](#step-1-generate-the-coupons)
+   - [Step 1: Generate the test sheet](#step-1-generate-the-test-sheet)
    - [Step 2: Set up the job in XCS](#step-2-set-up-the-job-in-xcs)
    - [Step 3: Engrave](#step-3-engrave)
    - [Step 4: Capture a photo or scan](#step-4-capture-a-photo-or-scan)
@@ -73,7 +73,7 @@ tones each choice gives you on your material.
 
 ```mermaid
 flowchart LR
-    A["lasercal target<br/>coupon SVG"] --> B["XCS<br/>engrave the coupons"]
+    A["lasercal target<br/>test sheet SVG"] --> B["XCS<br/>engrave the sheet"]
     B --> C["phone photo<br/>or flatbed scan"]
     C --> D["lasercal measure<br/>patch lightness CSV"]
     D --> E["lasercal fit<br/>profile per setting"]
@@ -82,14 +82,15 @@ flowchart LR
     G --> H["XCS<br/>engrave your image"]
 ```
 
-1. **`target`** makes a row of small *coupons*, one per setting you want to try. Each coupon is a
-   shuffled grid of gray patches from 0 (full power) to 255 (no burn), with ArUco markers at the
-   corners, a small QR code, and a label with the coupon's settings.
-2. You engrave it in XCS, giving each coupon the settings printed on its label.
+1. **`target`** makes one small *test sheet*: a numbered block of gray patches for each setting you
+   want to try, from 0 (full power) to 255 (no burn), inside one shared frame with an ArUco marker
+   in each corner and a small QR code. (In option names and output files, a block is called a
+   *coupon*.)
+2. You engrave it in XCS, giving each block the settings that `target` printed for its number.
 3. You photograph or scan the result.
-4. **`measure`** finds every coupon by its markers, checks its QR code, and corrects for uneven
-   lighting. It then measures each patch's lightness, L\*, relative to the bare material (L\* = 100).
-5. **`fit`** turns each coupon's measurements into a smooth, monotone *profile*: the curve from
+4. **`measure`** finds the sheet by its markers, checks its QR code, corrects for uneven lighting,
+   and reads every block. It then measures each patch's lightness, L\*, relative to the bare material (L\* = 100).
+5. **`fit`** turns each block's measurements into a smooth, monotone *profile*: the curve from
    gray value to lightness, its usable range, how many tones it holds, and the inverse lookup table.
 6. **`verify`** (optional) engraves a corrected step wedge to confirm a profile on real material.
 7. **`apply`** pre-corrects any image with a profile, ready to engrave in XCS with the same settings.
@@ -127,16 +128,16 @@ minute. These are exactly the commands that produced the files in [`examples/`](
 ```bash
 mkdir demo && cd demo
 
-# 1. Three coupons: 100, 200 and 400 mm/s at 60% power, 100 lines/cm
+# 1. A test sheet with three blocks: 100, 200 and 400 mm/s at 60% power, 100 lines/cm
 lasercal target --out sweep.svg --speeds 100,200,400 --powers 60 --lines-per-cm 100
 
 # 2. Fake "engrave + phone photo" (also writes the true curves to fake_photo.truth.json)
 lasercal simulate --layout sweep.layout.json --out fake_photo.jpg --material basswood --capture phone
 
-# 3. Measure every coupon in the photo
+# 3. Measure every block in the photo
 lasercal measure --image fake_photo.jpg --layout sweep.layout.json --out meas.csv --debug overlay.jpg
 
-# 4. Fit one profile per coupon (+ plots, summary, family chart)
+# 4. Fit one profile per block (+ plots, summary, family chart)
 lasercal fit --meas meas.csv --out profiles/basswood.json --material "basswood (simulated)"
 
 # 5. Verify the 200 mm/s profile with a corrected step wedge
@@ -168,27 +169,28 @@ Decide these before generating anything:
 | **Lines/cm** | Usually one value. You can sweep it too (for example `--lines-per-cm 80,100,140`). It changes both darkness and time. |
 | **Passes, focus, air assist** | Whatever you'll use in production. Record them (Step 6). |
 
-`target` makes one coupon for every combination of the speeds, powers and lines/cm you list:
-**one column per speed, one row per power × lines/cm.**
+`target` makes one block for every combination of the speeds, powers and lines/cm you list:
+**one column per speed, one row per power × lines/cm**, all inside one shared frame.
 
-The default coupon (20 gray levels × 2 repeats, 5 mm patches, 2 mm gaps) is **51 × 65.5 mm**:
+By default each block has 20 gray levels, each engraved once, in 4 mm patches with 1.5 mm gaps:
+**26 × 26 mm per block**. The frame adds markers and a QR code once per sheet, not per block.
 
-| Option | One coupon | 3 speeds | 3 speeds × 2 lines/cm |
+| Option | One block | 3 speeds | 3 speeds × 2 lines/cm |
 |---|---|---|---|
-| default | 51 × 65.5 mm | 161 × 65.5 mm | 161 × 135 mm |
-| `--levels 16` | 44 × 65.5 mm | 140 × 65.5 mm | 140 × 135 mm |
-| `--levels 32` | 58 × 79.5 mm | 182 × 79.5 mm | 182 × 163 mm |
-| `--patch-mm 7 --gap-mm 2.5` | 68 × 80 mm | 212 × 80 mm | 212 × 164 mm |
+| default | 26 × 26 mm | 88 × 51.5 mm | 88 × 80.5 mm |
+| `--levels 16` | 26 × 20.5 mm | 88 × 46 mm | 88 × 69.5 mm |
+| `--levels 32` | 31.5 × 31.5 mm | 104.5 × 57 mm | 104.5 × 91.5 mm |
+| `--repeats 2` | 37 × 31.5 mm | 121 × 57 mm | 121 × 91.5 mm |
+| `--patch-mm 6 --gap-mm 2` | 38 × 38 mm | 124 × 63.5 mm | 124 × 104.5 mm |
 
-In simulation, the default 20 levels recover the true curve to better than 1 L\* (about half a
-visible step). Use `--levels 32` for a finer curve, or `--gray-range LO,HI` to spend all the levels on
-one part of it. For example, `--gray-range 230,255` maps the light end, where XCS changes most
-abruptly. Use bigger patches (`--patch-mm 7`) if you
-engrave **very fast** (about 400 mm/s and up): the tube can't change power instantly, which blurs
-each patch's edges by a fraction of a millimetre, and bigger patches keep the measured centre clear
-of that.
+In simulation, the defaults recover the true curve to about 1 L\* (half a visible step). Use
+`--levels 32` for a finer curve, `--gray-range LO,HI` to spend all the levels on one part of it, or
+`--values` to choose exact grays (for example, dense near white). Use bigger patches
+(`--patch-mm 6`) if you engrave **very fast** (about 400 mm/s and up): the tube can't change power
+instantly, which blurs each patch's edges by a fraction of a millimetre, and bigger patches keep the
+measured centre clear of that.
 
-### Step 1: Generate the coupons
+### Step 1: Generate the test sheet
 
 ```bash
 lasercal target --out sweep.svg --speeds 100,200,400 --powers 60 --lines-per-cm 100
@@ -198,40 +200,43 @@ lasercal target --out sweep.svg --speeds 100,200,400 --powers 60 --lines-per-cm 
 Wrote sweep.svg
       sweep.png
       sweep.layout.json
-Layout 550c9da1: 3 coupon(s), 20 levels x 2 repeats
-Sheet size: 161 x 65.5 mm   (each coupon 51 x 65.5 mm)
+Layout 4f776ffe: 3 block(s), 20 levels x 1 repeat(s)
+Sheet size: 88 x 51.5 mm   (each block 26 x 26 mm)
+Blocks #0..#2, sheet marker IDs 0..3. Sheets with different --first-coupon numbers can share one photo.
 In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).
-Set each coupon's patch image (patches-N) to Grayscale with these settings:
+Set each block's patch image (patches-N) to Grayscale with these settings:
   #0  100 mm/s  60%  100 L/cm
   #1  200 mm/s  60%  100 L/cm
   #2  400 mm/s  60%  100 L/cm
 ```
 
-![Coupon sheet](examples/sweep.png)
+![Test sheet](examples/sweep.png)
 
 What you get:
 
 | File | Purpose |
 |---|---|
-| `sweep.svg` | **Upload this to XCS.** Each coupon's patch grid is an embedded grayscale image (`patches-0`, `patches-1`, …). Markers, QR codes and labels are vector shapes in a separate `fiducials` group. |
+| `sweep.svg` | **Upload this to XCS.** Each block is an embedded grayscale image (`patches-0`, `patches-1`, …). The markers, QR code and block numbers are vector shapes in a separate `fiducials` group. |
 | `sweep.png` | The whole sheet as one bitmap, for preview, or as a fallback import (see [Troubleshooting](#xcs-wont-import-the-svg-properly)). |
-| `sweep.layout.json` | Exact geometry and settings of every coupon. **Keep it**: `measure` needs it. |
+| `sweep.layout.json` | Exact geometry and settings of every block. **Keep it**: `measure` needs it. |
 
-Anatomy of a coupon:
+Anatomy of a sheet:
 
-- **Patches:** gray levels evenly spaced over 0–255, each repeated, in a **seeded random order**
-  with no equal levels side by side. Wood grain, focus tilt or uneven bed height then can't line up
-  with any one gray level. (Patches at 255 are "no burn", so they look like empty cells.)
-- **ArUco markers** (4 per coupon, dictionary `DICT_4X4_250`). Coupon *k* uses marker IDs 4k–4k+3,
-  so one photo can contain every coupon and each identifies itself.
-- **Label:** "#1 200 mm/s / 60% 100 L/cm", so you know what to set in XCS.
-- **QR code:** the coupon number and the layout's ID. `measure` uses it to confirm you passed the
-  right layout file.
+- **Blocks:** one per setting. Gray levels are evenly spaced over 0–255, each engraved once, in a
+  **seeded random order** with no equal levels side by side. Wood grain, focus tilt or uneven bed
+  height then can't line up with any one gray level. (Patches at 255 are "no burn", so they look
+  like empty cells.)
+- **Block numbers:** each block's number is engraved small in its top-left cell. `target` prints
+  which settings go with which number.
+- **One frame per sheet:** an ArUco marker in each corner (dictionary `DICT_4X4_250`). A sheet whose
+  first block is number *k* uses marker IDs 4k–4k+3.
+- **QR code** (one per sheet): the sheet's first block number and the layout's ID. `measure` uses it
+  to confirm you passed the right layout file.
 - **Gaps and margins:** unburned material, used as the white reference and for lighting correction.
 
-**Making a second sheet?** Number its coupons after the first sheet's with `--first-coupon`. For example,
-if sheet A is #0–2, use `--first-coupon 3` for sheet B. Its marker IDs then don't collide with sheet A's,
-so both sheets can be engraved on one board and share one photo. (The verify coupon uses #60.)
+**Making a second sheet?** Give it a different `--first-coupon` number, for example 3 if the first
+sheet's blocks are #0–2. Its markers then don't collide with the first sheet's, so both can be engraved
+on one board and share one photo. (The verify wedge uses #60.)
 
 The full option list is in the [command reference](#lasercal-target).
 
@@ -241,21 +246,21 @@ The full option list is in the [command reference](#lasercal-target).
 > doesn't behave as described, see [Troubleshooting](#xcs-wont-import-the-svg-properly).
 
 `lasercal` doesn't control the laser. The SVG can't carry speed or power, so **you set them in XCS**,
-coupon by coupon, from the labels.
+block by block, from the legend `target` printed.
 
 1. **Import `sweep.svg`.** Check that the size reads exactly what `target` printed (for example
-   161 × 65.5 mm). If not, **type the size in**. If you scale it, scale it uniformly; that's fine,
+   88 × 51.5 mm). If not, **type the size in**. If you scale it, scale it uniformly; that's fine,
    but write the factor down (see [Limitations](#limitations-and-open-questions)).
 2. **Patch images** (`patches-0` … `patches-N`): select each one and set
    - Processing: **Engrave → Grayscale** bitmap mode (not a dither mode)
-   - **Speed, power and lines/cm** from that coupon's label
+   - **Speed, power and lines/cm** for that block's number
    - Passes, focus and air assist as you'll use in production
    - **Brightness, contrast and sharpness at neutral** (the defaults). Any image adjustment in XCS
      changes the curve you're measuring.
 
-   Tick each label off as you go. A swapped setting can't be detected later: the data would just be
+   Tick each block off as you go. A swapped setting can't be detected later: the data would just be
    filed under the wrong settings.
-3. **Fiducials** (markers, QR codes, labels): engrave as a **vector fill** at one setting that burns
+3. **Fiducials** (markers, QR code, block numbers): engrave as a **vector fill** at one setting that burns
    **dark, not deep**, for example your slowest coupon's speed and power. Their settings don't affect
    the calibration; they only need high contrast. Pale markers with shadowed edges are hard to detect,
    and QR codes then don't decode at all.
@@ -264,7 +269,7 @@ coupon by coupon, from the labels.
 ### Step 3: Engrave
 
 - Use a **flat, clean** piece of the exact material you'll engrave later.
-- Don't move the material between coupons.
+- Don't move the material during the job.
 - After engraving, **gently** remove loose soot (a soft brush or a slightly damp cloth, the same way
   every time). Smoke staining between patches skews the white reference; `measure` will warn you if
   the gaps look darker than the margins.
@@ -286,15 +291,13 @@ TIFF (8 or 16 bit).
   material is bright but not clipped.
 - **Diffuse, even light:** shade, overcast daylight, or a light box. **No direct sun or lamps:**
   the laser cuts real depth into the patches, so low-angle light casts shadows inside them, and glossy
-  char reflects glare. Keep your own shadow off the coupons.
-- Shoot **straight on**, with the coupons filling most of the frame. Aim for **8 or more photo
+  char reflects glare. Keep your own shadow off the sheet.
+- Shoot **straight on**, with the sheet filling most of the frame. Aim for **8 or more photo
   pixels per mm** (`measure` reports this).
 - Save as **JPEG** at full resolution. Convert HEIC first.
 
-You can photograph all the coupons at once, or separately. `measure` skips coupons that aren't in
-the photo. **Several sheets can share one photo** if their coupon numbers don't overlap: generate the
-second sheet with `--first-coupon` (Step 1), then run `measure` once per sheet, each with its own
-layout file.
+**Several sheets can share one photo** if they have different `--first-coupon` numbers (Step 1):
+run `measure` once per sheet, each with its own layout file.
 
 ### Step 5: Measure
 
@@ -303,32 +306,32 @@ lasercal measure --image photo.jpg --layout sweep.layout.json --out meas.csv --d
 ```
 
 ```
-Detected 12 marker(s); measured 3 coupon(s).
-  #0   100 mm/s 60% 100 L/cm    4/4 markers, QR ok, L* 27.5..100.3, 16.4 px/mm, gap-margin +0.05 L*
-  #1   200 mm/s 60% 100 L/cm    4/4 markers, QR ok, L* 28.2..100.3, 17.8 px/mm, gap-margin -0.03 L*
-  #2   400 mm/s 60% 100 L/cm    4/4 markers, QR ok, L* 41.8..100.2, 19.3 px/mm, gap-margin -0.17 L*
+Sheet found: 4/4 markers, QR ok, 27.8 px/mm, gap-margin -0.12 L*. Measured 3 block(s):
+  #0   100 mm/s 60% 100 L/cm    L* 27.4..100.1
+  #1   200 mm/s 60% 100 L/cm    L* 28.2..100.1
+  #2   400 mm/s 60% 100 L/cm    L* 42.9..100.2
 Wrote meas.csv
       meas_levels.csv
       meas.json
       overlay.jpg
 ```
 
-For each coupon found, `measure`:
+`measure`:
 
-1. Locates its markers (at least 3 of 4) and fits the mapping from coupon millimetres to photo
-   pixels. Pale, low-contrast markers are handled: if the standard detector misses some, it retries
+1. Locates the sheet's markers (at least 3 of 4) and fits the mapping from sheet millimetres to
+   photo pixels. Pale, low-contrast markers are handled: if the standard detector misses some, it retries
    with wider thresholds, the blue channel and smoothing, keeping only marker IDs that exist in the
    layout.
 2. Checks the QR code against the layout file.
-3. Resamples the coupon onto a straight grid at 20 px/mm, **in linear light**.
+3. Resamples the sheet onto a straight grid at 20 px/mm, **in linear light**.
 4. Fits a smooth lighting model to the bare material between and around the patches, and divides
    it out. This removes lamp gradients and vignetting.
-5. Samples the central 55% of each patch and reports its lightness L\* (bare material = 100) and
+5. Samples the central 45% of each patch of each block and reports its lightness L\* (bare material = 100) and
    the spread.
 
 #### Check the debug overlay
 
-**Always look at it** before trusting the numbers: detected markers (green, with IDs), coupon outlines
+**Always look at it** before trusting the numbers: detected markers (green, with IDs), sheet and block outlines
 (blue), sample boxes (yellow), and "QR ok" tags. Every yellow box must sit inside its patch.
 
 ![Measurement overlay](examples/sweep_overlay.jpg)
@@ -341,9 +344,9 @@ For each coupon found, `measure`:
 | *gaps between patches are X L\* darker than the unburned margin* | XCS is firing the tube for white pixels, or smoke stained the surface | Clean the surface; if it persists, see [Troubleshooting](#gap-warning-xcs-firing-on-white) |
 | *lighting varies Nx across the coupon* | Strong light gradient | More diffuse light |
 | *background scatter* | Glare, texture or uneven light the model can't remove | Diffuse light, avoid glare |
-| *markers disagree by X mm* | Lens distortion, or a warped or curled coupon | Shoot from further away / flatten the material |
+| *markers disagree by X mm* | Lens distortion, or a warped or curled sheet | Shoot from further away / flatten the material |
 | *only N photo px per mm* | Too little resolution | Move closer or use a higher resolution |
-| *QR says layout … but the layout file is …* | Wrong `--layout` file | Use the layout that matches these coupons |
+| *QR says layout … but the layout file is …* | Wrong `--layout` file | Use the layout that matches this sheet |
 
 ### Step 6: Fit profiles and choose a setting
 
@@ -354,9 +357,9 @@ lasercal fit --meas meas.csv --out profiles/basswood.json \
 ```
 
 ```
-  #0   100 mm/s 60% 100 L/cm      32 tones  usable ΔL*  72.4  (L*  27.7..100.1, g  81..215)  -> profiles/basswood_c0.json
-  #1   200 mm/s 60% 100 L/cm      32 tones  usable ΔL*  71.8  (L*  28.3..100.1, g  13..215)  -> profiles/basswood_c1.json
-  #2   400 mm/s 60% 100 L/cm      26 tones  usable ΔL*  58.1  (L*  41.9..100.0, g   0..215)  -> profiles/basswood_c2.json
+  #0   100 mm/s 60% 100 L/cm      32 tones  usable ΔL*  72.3  (L*  27.6.. 99.9, g  81..215)  -> profiles/basswood_c0.json
+  #1   200 mm/s 60% 100 L/cm      32 tones  usable ΔL*  71.6  (L*  28.4.. 99.9, g  13..215)  -> profiles/basswood_c1.json
+  #2   400 mm/s 60% 100 L/cm      26 tones  usable ΔL*  57.1  (L*  42.9..100.1, g   0..215)  -> profiles/basswood_c2.json
 Wrote profiles/basswood_summary.csv
 Wrote profiles/basswood_family.png
 ```
@@ -372,18 +375,18 @@ For each coupon, `fit`:
 5. Counts **distinguishable tones**: the usable range divided by the smallest step that's both
    visible (2.3 L\*) and real (twice the material's patch-to-patch noise).
 
-Outputs, for several coupons:
+Outputs, for several blocks:
 
 | File | Contents |
 |---|---|
-| `basswood_c<k>.json` | One [profile](#profile-json) per coupon (`--out basswood.json` itself for a single coupon) |
+| `basswood_c<k>.json` | One [profile](#profile-json) per block (`--out basswood.json` itself for a single block) |
 | `basswood_c<k>.png` | Its diagnostic plot |
-| `basswood_summary.csv` | One row per coupon: settings, usable range, tones, noise |
+| `basswood_summary.csv` | One row per block: settings, usable range, tones, noise |
 | `basswood_family.png` | All curves; one panel per power × lines/cm, one curve per speed |
 
 The `--material`, `--software`, `--focus`, `--passes`, `--capture` and `--notes` options are only
 recorded in the profile, but future-you will want them. If the layout had no settings (a single
-coupon made without `--speeds`), give them with `--speed`, `--power` and `--lines-per-cm`.
+block made without `--speeds`), give them with `--speed`, `--power` and `--lines-per-cm`.
 
 #### Choosing a setting
 
@@ -401,7 +404,8 @@ every tone, while a logo doesn't.
 
 - **Left:** measured patches (gray dots), the isotonic fit (thin steps) and the smooth profile
   (blue). Shaded bands mark saturation and the dead zone. The subtitle gives the usable range,
-  the tone count and the repeat noise σ.
+  the tone count and the noise σ (from repeats if there are any, otherwise from how smoothly
+  neighbouring levels change).
 - **Right:** the correction table. It maps desired lightness (as a percentage of the usable
   range) to the gray to send to XCS. The jump at 100% is deliberate: pure white maps to gray 255,
   so the tube never flickers at its threshold in highlights.
@@ -424,14 +428,14 @@ lasercal verify check --image verify_photo.jpg --layout verify.layout.json --out
 
 `verify make` creates a **step wedge**: 16 evenly spaced *desired* tones, run through the profile
 exactly as `apply` would. Fractional grays are dithered within each patch, so each patch's average
-is exact. The coupon is labeled `VERIFY #60`, and its marker IDs (240–243) can't collide with the
-sweep coupons, so both can share a photo. The profile is embedded in `verify.layout.json`, so
+is exact. The wedge is block #60, and its marker IDs (240–243) can't collide with your test sheets,
+so both can share a photo. The profile is embedded in `verify.layout.json`, so
 `check` needs nothing else.
 
 `verify check` measures the wedge and compares every step with its target:
 
 ```
-PASS: max |dev| 0.82 L* (tolerance 2.3), RMS 0.28, R² 0.9998, slope 0.998, offset -0.05
+PASS: max |dev| 0.59 L* (tolerance 2.3), RMS 0.35, R² 0.9997, slope 0.993, offset +0.08
 ```
 
 It passes when every step is within max(2.3 L\*, 2σ). On a fail it names the kind of error:
@@ -448,7 +452,7 @@ Any fail means the profile doesn't match this material under these conditions: r
 
 *Simulated example: the profile above checked against a board 30% less sensitive than the
 calibrated one. It fails by 12 L\* and is diagnosed as "range scaled". On the calibrated board the
-same wedge passes at 0.8 L\* (see `examples/verify/`).*
+same wedge passes at 0.6 L\* (see `examples/verify/`).*
 
 ### Step 8: Correct and engrave your images
 
@@ -460,7 +464,7 @@ lasercal apply --image portrait.jpg --profile profiles/basswood_c1.json \
 ```
 Wrote engrave.png  (1000 x 1000 px, 10 px/mm = 254 DPI)
       preview.png
-Tones mapped into L* 28.3..100.1 (gray 13..215).
+Tones mapped into L* 28.4..99.9 (gray 13..215).
 In XCS:
   size      100.00 x 100.00 mm  (type it in; don't rely on DPI)
   mode      Grayscale; brightness/contrast/sharpness at neutral (as during calibration)
@@ -503,28 +507,28 @@ Every command prints a summary and the next thing to do. Defaults are shown in b
 
 ### `lasercal target`
 
-Generate coupons: one per combination of speed × power × lines/cm.
+Generate a test sheet: one block per combination of speed × power × lines/cm.
 
 | Option | Description |
 |---|---|
 | `--out PATH` | Output; writes `.svg`, `.png` and `.layout.json` [`target.svg`] |
-| `--speeds LIST` | Comma list of speeds in mm/s; one coupon column each |
+| `--speeds LIST` | Comma list of speeds in mm/s; one block column each |
 | `--powers LIST` | Comma list of powers in % |
-| `--lines-per-cm LIST` | Comma list of lines/cm; one coupon row per power × lines/cm |
+| `--lines-per-cm LIST` | Comma list of lines/cm; one block row per power × lines/cm |
 | `--levels N` | Gray levels, evenly spaced, both ends included [20] |
 | `--gray-range LO,HI` | Spread the levels over this range only [0,255] |
 | `--values LIST` | Use exactly these grays as the levels, e.g. dense near white (overrides `--levels`) |
-| `--repeats N` | Copies of each level per coupon [2] |
-| `--patch-mm`, `--gap-mm` | Patch size and gap [5, 2] |
+| `--repeats N` | Copies of each level per block [1] |
+| `--patch-mm`, `--gap-mm` | Patch size and gap [4, 1.5] |
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |
 | `--px-per-mm N` | Bitmap resolution [10 = 254 DPI] |
 | `--seed N` | Shuffle seed [0] |
-| `--first-coupon N` | Number coupons from N, so marker IDs start at 4N; give sheets non-overlapping numbers to share a photo [0] |
-| `--no-qr`, `--no-label` | Omit the QR code / settings label |
+| `--first-coupon N` | Number blocks from N; the sheet's marker IDs are 4N–4N+3. Give sheets different numbers to share a photo [0] |
+| `--no-qr`, `--no-label` | Omit the QR code / the engraved block numbers |
 
 ### `lasercal measure`
 
-Measure engraved coupons from a photo or scan.
+Measure an engraved test sheet from a photo or scan.
 
 | Option | Description |
 |---|---|
@@ -532,9 +536,9 @@ Measure engraved coupons from a photo or scan.
 | `--layout PATH` | The `.layout.json` from `target` — required |
 | `--out PATH` | Per-patch CSV; also writes `<stem>_levels.csv` and `<stem>.json` [`meas.csv`] |
 | `--debug PATH` | Write the overlay image |
-| `--coupons LIST` | Only these coupon indices [all found] |
+| `--coupons LIST` | Only these block numbers [all] |
 | `--rect-px-per-mm N` | Resampling resolution [20] |
-| `--sample-frac F` | Central fraction of each patch to sample [0.55] |
+| `--sample-frac F` | Central fraction of each patch to sample [0.45] |
 | `--flat-degree N` | Polynomial degree of the lighting model [2] |
 
 ### `lasercal fit`
@@ -544,13 +548,13 @@ Fit tone curves and write profiles.
 | Option | Description |
 |---|---|
 | `--meas PATH` | Per-patch CSV from `measure` — required |
-| `--out PATH` | Profile path; with several coupons writes `<stem>_c<k>.json`, `_summary.csv`, `_family.png` [`profile.json`] |
-| `--coupons LIST` | Only these coupons [all] |
+| `--out PATH` | Profile path; with several blocks writes `<stem>_c<k>.json`, `_summary.csv`, `_family.png` [`profile.json`] |
+| `--coupons LIST` | Only these blocks [all] |
 | `--clip-dark L` / `--clip-light L` | Limit the usable range to L\* ≥ / ≤ this |
-| `--tol L` | Plateau tolerance in L\* [from repeat noise: max(0.5, 2.5σ/√n)] |
+| `--tol L` | Plateau tolerance in L\* [from the noise: max(0.5, 2.5σ/√n)] |
 | `--no-plot` | Skip plots |
 | `--material`, `--machine`, `--software`, `--focus`, `--passes`, `--capture`, `--notes` | Metadata recorded in the profile |
-| `--speed`, `--power`, `--lines-per-cm` | Settings for coupons that have none recorded |
+| `--speed`, `--power`, `--lines-per-cm` | Settings for blocks that have none recorded |
 
 ### `lasercal verify make` / `lasercal verify check`
 
@@ -559,8 +563,8 @@ Fit tone curves and write profiles.
 | `--profile PATH` | Profile to verify — required |
 | `--out PATH` | Output (`.svg`, `.png`, `.layout.json`) [`verify.svg`] |
 | `--steps N`, `--repeats N` | Wedge steps and copies of each [16, 2] |
-| `--index N` | Coupon index; marker IDs 4N–4N+3 [60] |
-| `--patch-mm`, `--gap-mm`, `--px-per-mm`, `--seed` | As for `target` (px/mm defaults to the profile's lines/cm ÷ 10) |
+| `--index N` | Block number; marker IDs 4N–4N+3 [60] |
+| `--patch-mm`, `--gap-mm`, `--px-per-mm`, `--seed` | As for `target` [4, 1.5, profile's lines/cm ÷ 10, 0] |
 
 | `verify check` option | Description |
 |---|---|
@@ -594,7 +598,7 @@ See [The simulator](#the-simulator).
 
 ## The simulator
 
-`lasercal simulate` renders what an engraved layout (coupons or a verify wedge) would look like,
+`lasercal simulate` renders what an engraved layout (a test sheet or a verify wedge) would look like,
 then what a camera would record. It also writes `<out>.truth.json` with each coupon's **true** curve
 and the exact millimetre-to-pixel mapping. It's used by the tests and is handy for:
 
@@ -650,11 +654,13 @@ Written by `target` and `verify make`; read by `measure`, `simulate` and `verify
 - `layout_hash`: short ID of the geometry (also in every QR code)
 - `spec`: every option used to generate it (so it can be regenerated)
 - `sheet_size_mm`
-- `coupon`: the geometry shared by all coupons, in coupon-local mm (`size_mm`, `grid_rect`,
-  `markers[]` with `corners_mm`, `patches[]` with `id`, `level` (gray), `rect`, `center_mm`
-  (plus `t`, the desired tone, on verify coupons), `qr_rect`, `label_rect`)
-- `coupons[]`: `index`, `offset_mm` on the sheet, `marker_ids`, `settings`
-  (`speed_mm_s`, `power_pct`, `lines_per_cm`), `qr_payload` (`LC2:<index>:<layout ID>`)
+- `frame`: the sheet's `markers[]` (`id`, `rect`, `corners_mm`), `qr_rect` and `qr_payload`
+  (`LC3:<first block>:<layout ID>`), in sheet mm
+- `block`: the geometry shared by every block, in block-local mm (`size_mm`, `grid_shape`,
+  `patches[]` with `id`, `level` (gray), `rect`, `center_mm` (plus `t`, the desired tone, on
+  verify wedges), `number_rect`)
+- `coupons[]`, one per block: `index` (its number), `offset_mm` on the sheet, `settings`
+  (`speed_mm_s`, `power_pct`, `lines_per_cm`)
 - `verify` (verify layouts only): steps, desired tones, grays, targets, and the full embedded profile
 
 ### Measurement CSVs
@@ -663,17 +669,17 @@ Written by `target` and `verify make`; read by `measure`, `simulate` and `verify
 
 | Column | Meaning |
 |---|---|
-| `coupon`, `speed_mm_s`, `power_pct`, `lines_per_cm` | Which coupon, and its settings |
+| `coupon`, `speed_mm_s`, `power_pct`, `lines_per_cm` | Which block, and its settings |
 | `patch_id`, `level` | Patch and the gray it was engraved with |
 | `L` | Median relative lightness L\* |
 | `L_mad` | Robust spread of L\* within the patch (1.4826 × MAD) |
 | `n_px` | Pixels sampled |
-| `x_mm`, `y_mm` | Patch centre on the coupon |
+| `x_mm`, `y_mm` | Patch centre on the sheet |
 
 `meas_levels.csv` aggregates the repeats: `L` (mean), `L_sd` (SD across repeats), `L_mad`,
 `n_patches`.
 
-`meas.json` holds per-coupon diagnostics: markers used, reprojection error, photo px/mm, QR
+`meas.json` holds per-block diagnostics (most are sheet-wide, so they repeat): markers used, reprojection error, photo px/mm, QR
 contents and match, gap-minus-margin L\*, background scatter, lighting range, clipped fraction,
 the homography, and warnings.
 
@@ -687,7 +693,7 @@ Written by `fit`; read by `apply` and `verify`.
   "metadata": { "machine": "...", "software": "...", "mode": "grayscale", "material": "...",
                 "power_pct": 60, "speed_mm_s": 200, "lines_per_cm": 100, "passes": 1,
                 "focus": "...", "capture": "...", "date": "2026-11-29", "notes": "...",
-                "coupon": 1, "layout_hash": "550c9da1", "source": {...} },
+                "coupon": 1, "layout_hash": "4f776ffe", "source": {...} },
   "direction": "darkens",                                 // or "lightens"
   "measurements": [ {"level": 0, "L": 28.3, "L_sd": 0.2, "n": 2}, ... ],
   "forward_curve": { "g": [0, 1, ..., 255], "L": [...] }, // smooth profile at every gray
@@ -708,12 +714,12 @@ precision; the LUT is there for other tools.
 
 ### Other outputs
 
-- `<stem>_summary.csv` (fit): per coupon the settings, `direction`, `L_min`, `L_max`, `dL`,
+- `<stem>_summary.csv` (fit): per block the settings, `direction`, `L_min`, `L_max`, `dL`,
   `g_min`, `g_max`, `tones`, `repeat_sd_L`, `rmse_L`, `profile`.
 - `verify_report.json`: `summary` (pass, deviations, R², slope, tolerance, diagnosis) and per-step
   `t`, `g`, `L_target`, `L_mean`, `L_sd`, `n`.
 - `*.truth.json` (simulate): model parameters, camera parameters, the homography, and `L_true` for
-  every gray, per coupon.
+  every gray, per block.
 
 ---
 
@@ -734,12 +740,12 @@ you set grayscale mode on them:
 
 Please open an issue describing what your XCS version does.
 
-### No coupons found
+### Sheet not found
 
 - Check the debug overlay: are green marker outlines drawn? If not, the markers are too faint,
   blurred or glared. Re-shoot with even, diffuse light, closer and in focus. Next time, engrave the
   fiducials darker (Step 2).
-- Make sure `--layout` belongs to these coupons (the QR check will tell you if any coupon is found).
+- Make sure `--layout` belongs to this sheet (the QR check tells you once the sheet is found).
 - Very low resolution: aim for 8 or more photo pixels per mm.
 
 ### Gap warning: XCS firing on white
@@ -821,10 +827,10 @@ Full derivations are in each module's docstring.
 - **XCS internals are unverified:** how it maps gray to power (an assumption that doesn't matter,
   because calibration is end to end), whether it honours PNG DPI (so always type the size in),
   how it resamples, and whether it fires on white pixels (`measure` checks).
-- **Feature size.** Calibration uses 5 mm patches, which measure *large-area* tone. Fine detail may
+- **Feature size.** Calibration uses 4 mm patches, which measure *large-area* tone. Fine detail may
   engrave differently: heat spreads, and the tube can't follow rapid power changes, especially at
   high speed. That's where slower speeds might genuinely help; a detail test pattern would show it.
-- **Scaling the coupons** in XCS is fine for measurement (they're located by their markers), but
+- **Scaling the sheet** in XCS is fine for measurement (they're located by their markers), but
   the profile applies to the scale it was engraved at.
 - **QR codes on real burns** haven't decoded yet (pale fiducials). They're only a safety check for
   the layout file, so measurement works without them.
@@ -845,7 +851,7 @@ pytest                 # under a minute
 ```
 lasercal/
   color.py      sRGB ↔ linear ↔ XYZ (D65) ↔ CIELAB
-  target.py     coupons: layout, ArUco/QR fiducials, SVG/PNG rendering
+  target.py     test sheets: layout, ArUco/QR frame, SVG/PNG rendering
   simulate.py   engrave + capture forward model with ground truth
   measure.py    marker registration, rectification, flat-field, patch sampling
   fit.py        monotone curve fit, zones, inverse, tone count

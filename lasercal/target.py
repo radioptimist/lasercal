@@ -1,42 +1,44 @@
 """Calibration target ("coupon sheet") generation.
 
-A *sheet* is a grid of *coupons*, one per (speed, power) combination you want
-to characterise. Every coupon carries the same shuffled grid of gray patches,
-so the only thing that differs between coupons is the laser setting you assign
-to it in XCS.
+A *sheet* holds one *block* of gray patches per laser setting you want to
+characterise, inside one shared *frame*. Every block carries the same
+shuffled arrangement of levels, so the only thing that differs between blocks
+is the setting you assign to it in XCS.
 
-Coupon anatomy (all dimensions in design millimetres)::
+Sheet anatomy (design millimetres)::
 
-    +--------------------------------------------+
-    | [M0]        #3  200 mm/s  40 %         [M1] |   top strip: markers + label
-    |                                            |
-    |   ##  ##  ##  ##  ##  ##  ##  ##           |
-    |   ##  ##  ##  ##  ##  ##  ##  ##           |   patch grid (embedded bitmap)
-    |   ...                                      |
-    |                                            |
-    | [M3]             [QR]                  [M2] |   bottom strip: markers + QR
-    +--------------------------------------------+
+    +-----------------------------------------------+
+    | [M0]             [QR]                    [M1] |   top strip: markers + QR
+    |                                               |
+    |  10 ## ## ##     11 ## ## ##     12 ## ## ##  |   one block per setting
+    |  ## ## ## ##     ## ## ## ##     ## ## ## ##  |   (embedded bitmaps; the
+    |  ## ## ## ##     ## ## ## ##     ## ## ## ##  |   number is engraved in the
+    |                                               |   block's top-left cell)
+    |  13 ## ## ##     14 ## ## ##     15 ## ## ##  |
+    |  ...                                          |
+    | [M3]                                     [M2] |   bottom strip: markers
+    +-----------------------------------------------+
 
-* Markers are ArUco ``DICT_4X4_250``. Coupon ``k`` uses IDs ``4k .. 4k+3``
-  (TL, TR, BR, BL), so up to 62 coupons fit in one photo and each identifies
-  itself and its orientation.
-* The QR code carries the coupon index, its laser settings and a hash of the
-  layout, so a photo can be matched to its layout file and settings without
-  typing anything.
-* Patches are 8-bit gray levels ``linspace(0, 255, levels)`` with ``repeats``
-  copies each, placed in a seeded random order with no equal levels adjacent,
-  so material non-uniformity (grain, focus tilt) does not alias onto any level.
-* Gaps inside the grid are pixel value 255 (in-bitmap white). The margins
-  outside the grid are *outside the bitmap* and therefore guaranteed unburned.
-  Comparing the two at measurement time reveals whether XCS fires the tube at
-  all for white pixels.
+* One set of markers and one QR code per *sheet*, not per setting: most of
+  the material goes into patches. Markers are ArUco ``DICT_4X4_250``; a sheet
+  whose first block is number ``k`` uses IDs ``4k .. 4k+3`` (TL, TR, BR, BL),
+  so sheets with different first numbers can share one photo.
+* Blocks are laid out with one column per speed and one row per
+  (power, lines/cm) combination. Each block's number (``10``, ``11``...) is
+  engraved small in its top-left cell; the command prints the settings legend.
+* Levels are 8-bit grays, ``linspace(0, 255, levels)`` by default, each
+  repeated ``repeats`` times (default once), in a seeded random order with no
+  equal levels adjacent, so wood grain or focus tilt cannot alias onto a level.
+* Gaps inside a block are pixel value 255 (in-bitmap white). The margins
+  between and around blocks are *outside the bitmaps* and therefore guaranteed
+  unburned. Comparing the two reveals whether XCS fires on white pixels.
 
 Outputs
 -------
-``<name>.svg``          Upload to XCS. Patch grids are embedded PNG bitmaps
-                        (engrave in Grayscale mode, one setting per coupon);
-                        markers/QR/labels are vector paths in a separate group
-                        (engrave as a dark, reliable fill).
+``<name>.svg``          Upload to XCS. Each block is an embedded PNG bitmap
+                        (``patches-N``: engrave in Grayscale mode with setting
+                        N); markers/QR/numbers are vector paths in a separate
+                        group (engrave as a dark fill).
 ``<name>.png``          Whole sheet as one bitmap: preview, or fallback import.
 ``<name>.layout.json``  Geometry sidecar used by ``lasercal measure``.
 """
@@ -56,7 +58,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 ARUCO_DICT_NAME = "DICT_4X4_250"
 ARUCO_DICT_ID = cv2.aruco.DICT_4X4_250
 MAX_COUPONS = 250 // 4
@@ -72,9 +74,9 @@ class TargetSpec:
     """Everything that determines the geometry of a coupon sheet."""
 
     levels: int = 20
-    repeats: int = 2
-    patch_mm: float = 5.0
-    gap_mm: float = 2.0
+    repeats: int = 1
+    patch_mm: float = 4.0
+    gap_mm: float = 1.5
     marker_mm: float = 7.0
     quiet_mm: float = 2.0
     qr_module_mm: float = 0.5
@@ -82,7 +84,7 @@ class TargetSpec:
     label: bool = True
     seed: int = 0
     px_per_mm: float = 10.0
-    sheet_gap_mm: float = 4.0
+    sheet_gap_mm: float = 3.0  # unburned space between blocks
     speeds_mm_s: list[float | None] = field(default_factory=lambda: [None])
     powers_pct: list[float | None] = field(default_factory=lambda: [None])
     lines_per_cm: list[float | None] = field(default_factory=lambda: [None])
@@ -91,10 +93,8 @@ class TargetSpec:
     values: list[float] | None = None
     #: Desired normalised lightness for each entry of ``values`` (verification).
     t_values: list[float] | None = None
-    #: Index of the first coupon; marker IDs are 4*index .. 4*index+3.
+    #: Number of the first block; the sheet's marker IDs are 4*first .. 4*first+3.
     first_index: int = 0
-    #: Text prepended to every coupon label, e.g. "VERIFY".
-    title: str | None = None
 
     def __post_init__(self) -> None:
         # Accept a single value or a list for each swept setting.
@@ -210,24 +210,33 @@ def grid_shape(n: int) -> tuple[int, int]:
     return rows, cols
 
 
-def arrange_levels(levels: int, repeats: int, seed: int, max_tries: int = 2000, vals=None) -> np.ndarray:
+def arrange_levels(
+    levels: int, repeats: int, seed: int, max_tries: int = 2000, vals=None, reserve_first: bool = False
+) -> np.ndarray:
     """Seeded shuffled (rows, cols) array of levels; no equal 4-neighbours.
 
-    Spare cells (when levels*repeats is not a full rectangle) are filled with
-    additional repeats, cycling through the levels in a shuffled order, so
-    every cell carries data.
+    With ``reserve_first`` the top-left cell is kept free (value -1) for the
+    block's engraved number. Spare cells (when the patches do not fill a full
+    rectangle) get additional repeats, cycling through the levels in a
+    shuffled order, so every other cell carries data.
     """
     vals = patch_levels(levels) if vals is None else np.asarray(vals)
     n = len(vals) * repeats
-    rows, cols = grid_shape(n)
+    rows, cols = grid_shape(n + int(reserve_first))
+    free = rows * cols - int(reserve_first)
     rng = np.random.default_rng(seed)
-    extra = rng.permutation(vals)[: rows * cols - n] if rows * cols > n else np.array([], int)
-    base = np.concatenate([np.repeat(vals, repeats), np.resize(extra, rows * cols - n)])
+    extra = rng.permutation(vals)[: free - n] if free > n else np.array([], int)
+    base = np.concatenate([np.repeat(vals, repeats), np.resize(extra, free - n)]).astype(float)
 
     best, best_bad = None, None
     for _ in range(max_tries):
-        g = rng.permutation(base).reshape(rows, cols)
-        bad = int((g[:, 1:] == g[:, :-1]).sum() + (g[1:, :] == g[:-1, :]).sum())
+        flat = rng.permutation(base)
+        if reserve_first:
+            flat = np.concatenate([[-1.0], flat])
+        g = flat.reshape(rows, cols)
+        same_h = (g[:, 1:] == g[:, :-1]) & (g[:, 1:] >= 0)
+        same_v = (g[1:, :] == g[:-1, :]) & (g[1:, :] >= 0)
+        bad = int(same_h.sum() + same_v.sum())
         if best_bad is None or bad < best_bad:
             best, best_bad = g, bad
         if bad == 0:
@@ -269,49 +278,24 @@ def _rect(x, y, w, h) -> list[float]:
     return [round(float(x), 4), round(float(y), 4), round(float(w), 4), round(float(h), 4)]
 
 
-def coupon_geometry(spec: TargetSpec, qr_size_modules: int) -> dict:
-    """Coupon-local geometry (mm) shared by every coupon on the sheet."""
+def block_geometry(spec: TargetSpec) -> dict:
+    """Block-local geometry (mm), shared by every block on the sheet."""
     vals = spec.gray_values()
-    grid = arrange_levels(len(vals), spec.repeats, spec.seed, vals=None if spec.values is None else vals)
+    grid = arrange_levels(len(vals), spec.repeats, spec.seed, vals=None if spec.values is None else vals,
+                          reserve_first=spec.label)
     t_of = dict(zip(vals.tolist(), spec.t_values)) if spec.t_values is not None else None
     rows, cols = grid.shape
-    P, G, M, Q = spec.patch_mm, spec.gap_mm, spec.marker_mm, spec.quiet_mm
-    grid_w = cols * P + (cols - 1) * G
-    grid_h = rows * P + (rows - 1) * G
-    qr_mm = qr_size_modules * spec.qr_module_mm if spec.qr else 0.0
-    bottom_h = max(M, qr_mm)
-
-    inner_w = max(grid_w, 2 * M + 2 * Q + qr_mm + 2 * Q)
-    W = inner_w + 2 * Q
-    H = Q + M + Q + grid_h + Q + bottom_h + Q
-
-    gx = Q + (inner_w - grid_w) / 2
-    gy = Q + M + Q
-    by = gy + grid_h + Q  # bottom strip top
-
-    markers = []
-    for corner, (mx, my) in enumerate(
-        [(Q, Q), (W - Q - M, Q), (W - Q - M, by + (bottom_h - M) / 2), (Q, by + (bottom_h - M) / 2)]
-    ):
-        markers.append(
-            {
-                "corner": ["TL", "TR", "BR", "BL"][corner],
-                "rect": _rect(mx, my, M, M),
-                # OpenCV corner order: TL, TR, BR, BL of the black square.
-                "corners_mm": [[mx, my], [mx + M, my], [mx + M, my + M], [mx, my + M]],
-            }
-        )
-
+    P, G = spec.patch_mm, spec.gap_mm
     patches = []
-    pid = 0
     for r in range(rows):
         for c in range(cols):
-            x = gx + c * (P + G)
-            y = gy + r * (P + G)
             v = float(grid[r, c])
+            if v < 0:
+                continue  # the number cell
+            x, y = c * (P + G), r * (P + G)
             patches.append(
                 {
-                    "id": pid,
+                    "id": len(patches),
                     "level": int(v) if v.is_integer() else round(v, 3),
                     "row": r,
                     "col": c,
@@ -320,61 +304,77 @@ def coupon_geometry(spec: TargetSpec, qr_size_modules: int) -> dict:
                     **({"t": round(float(t_of[v]), 6)} if t_of is not None else {}),
                 }
             )
-            pid += 1
-
-    geom = {
-        "size_mm": [round(W, 4), round(H, 4)],
-        "grid_rect": _rect(gx, gy, grid_w, grid_h),
+    return {
+        "size_mm": [round(cols * P + (cols - 1) * G, 4), round(rows * P + (rows - 1) * G, 4)],
         "grid_shape": [rows, cols],
-        "markers": markers,
         "patches": patches,
-        "label_rect": _rect(Q + M + Q, Q, W - 2 * (2 * Q + M), M) if spec.label else None,
-        "qr_rect": _rect((W - qr_mm) / 2, by + (bottom_h - qr_mm) / 2, qr_mm, qr_mm) if spec.qr else None,
+        "number_rect": _rect(0, 0, P, P) if spec.label else None,
     }
-    return geom
 
 
 def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
-    """Full sheet layout: shared coupon geometry + per-coupon placement/settings."""
+    """Full sheet layout: frame (markers, QR) + one block per setting."""
     spec.validate()
+    block = block_geometry(spec)
+    bw, bh = block["size_mm"]
+    M, Q, BG = spec.marker_mm, spec.quiet_mm, spec.sheet_gap_mm
     # QR size depends on payload length; use a representative payload to size it.
-    probe = _qr_payload(MAX_COUPONS, "F" * 8)
-    qr_n = qr_modules(probe).shape[0] if spec.qr else 0
-    geom = coupon_geometry(spec, qr_n)
-    W, H = geom["size_mm"]
+    qr_mm = qr_modules(_qr_payload(MAX_COUPONS, "F" * 8)).shape[0] * spec.qr_module_mm if spec.qr else 0.0
 
     # One column per speed; one row per (power, lines/cm) combination.
     rows = list(itertools.product(spec.powers_pct, spec.lines_per_cm))
     settings = [(pw, lpc, sp) for pw, lpc in rows for sp in spec.speeds_mm_s]
     n_rows, n_cols = len(rows), len(spec.speeds_mm_s)
+    area_w = n_cols * bw + (n_cols - 1) * BG
+    area_h = n_rows * bh + (n_rows - 1) * BG
+
+    top_h = max(M, qr_mm)
+    inner_w = max(area_w, 2 * M + 4 * Q + qr_mm)
+    W = inner_w + 2 * Q
+    H = Q + top_h + Q + area_h + Q + M + Q
+    ax, ay = Q + (inner_w - area_w) / 2, Q + top_h + Q
+
+    first = spec.first_index
+    markers = []
+    for corner, (mx, my) in enumerate([(Q, Q), (W - Q - M, Q), (W - Q - M, H - Q - M), (Q, H - Q - M)]):
+        markers.append(
+            {
+                "corner": ["TL", "TR", "BR", "BL"][corner],
+                "id": 4 * first + corner,
+                "rect": _rect(mx, my, M, M),
+                # OpenCV corner order: TL, TR, BR, BL of the black square.
+                "corners_mm": [[mx, my], [mx + M, my], [mx + M, my + M], [mx, my + M]],
+            }
+        )
+    frame = {
+        "markers": markers,
+        "qr_rect": _rect((W - qr_mm) / 2, Q + (top_h - qr_mm) / 2, qr_mm, qr_mm) if spec.qr else None,
+    }
+
     coupons = []
     for j, (power, lpc, speed) in enumerate(settings):
         r, c = divmod(j, n_cols)
-        k = spec.first_index + j
         coupons.append(
             {
-                "index": k,
-                "offset_mm": [round(c * (W + spec.sheet_gap_mm), 4), round(r * (H + spec.sheet_gap_mm), 4)],
-                "marker_ids": [4 * k + i for i in range(4)],
-                **({"title": spec.title} if spec.title else {}),
+                "index": first + j,
+                "offset_mm": [round(ax + c * (bw + BG), 4), round(ay + r * (bh + BG), 4)],
                 "settings": {"speed_mm_s": speed, "power_pct": power, "lines_per_cm": lpc},
             }
         )
 
-    sheet_w = n_cols * W + (n_cols - 1) * spec.sheet_gap_mm
-    sheet_h = n_rows * H + (n_rows - 1) * spec.sheet_gap_mm
     layout = {
         "layout_version": LAYOUT_VERSION,
         "aruco_dict": ARUCO_DICT_NAME,
         "spec": asdict(spec),
-        "sheet_size_mm": [round(sheet_w, 4), round(sheet_h, 4)],
-        "coupon": geom,
+        "sheet_size_mm": [round(W, 4), round(H, 4)],
+        "frame": frame,
+        "block": block,
         "coupons": coupons,
         **(extra or {}),
     }
     layout["layout_hash"] = layout_hash(layout)
-    for cp in coupons:
-        cp["qr_payload"] = _qr_payload(cp["index"], layout["layout_hash"])
+    if spec.qr:
+        frame["qr_payload"] = _qr_payload(first, layout["layout_hash"])
     return layout
 
 
@@ -382,29 +382,22 @@ def layout_hash(layout: dict) -> str:
     """Short, stable hash of the geometry (not of the hash field itself)."""
     core = {k: v for k, v in layout.items() if k != "layout_hash"}
     core = json.loads(json.dumps(core))
-    for cp in core.get("coupons", []):
-        cp.pop("qr_payload", None)
+    core.get("frame", {}).pop("qr_payload", None)
     blob = json.dumps(core, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(blob).hexdigest()[:8]
 
 
-def coupon_label_lines(cp: dict) -> list[str]:
-    """Label as (up to) two lines: "#3  200 mm/s" / "60%  100 L/cm"."""
-    s = cp["settings"]
-    first = ([title] if (title := cp.get("title")) else []) + [f"#{cp['index']}"]
-    if s["speed_mm_s"] is not None:
-        first.append(f"{s['speed_mm_s']:g} mm/s")
-    second = []
-    if s["power_pct"] is not None:
-        second.append(f"{s['power_pct']:g}%")
-    if s.get("lines_per_cm") is not None:
-        second.append(f"{s['lines_per_cm']:g} L/cm")
-    return ["  ".join(first)] + (["  ".join(second)] if second else [])
-
-
 def coupon_label(cp: dict) -> str:
-    """One-line label, for printing."""
-    return "  ".join(coupon_label_lines(cp))
+    """One-line legend entry, for printing: "#10  64 mm/s  60%  100 L/cm"."""
+    s = cp["settings"]
+    parts = [f"#{cp['index']}"]
+    if s["speed_mm_s"] is not None:
+        parts.append(f"{s['speed_mm_s']:g} mm/s")
+    if s["power_pct"] is not None:
+        parts.append(f"{s['power_pct']:g}%")
+    if s.get("lines_per_cm") is not None:
+        parts.append(f"{s['lines_per_cm']:g} L/cm")
+    return "  ".join(parts)
 
 
 # --------------------------------------------------------------------------
@@ -429,37 +422,29 @@ def _module_rects(mat: np.ndarray, x0: float, y0: float, cell: float) -> list[tu
     return rects
 
 
-def fiducial_shapes(layout: dict, cp: dict) -> tuple[list, list]:
-    """(rects, polygons) in *sheet* mm for one coupon's markers, QR and label."""
-    geom = layout["coupon"]
-    ox, oy = cp["offset_mm"]
+def fiducial_shapes(layout: dict) -> tuple[list, list]:
+    """(rects, polygons) in sheet mm: frame markers, QR code and block numbers."""
+    frame, block = layout["frame"], layout["block"]
     rects: list = []
     polys: list = []
-    for m, mid in zip(geom["markers"], cp["marker_ids"]):
-        mat = aruco_modules(mid)
+    for m in frame["markers"]:
+        mat = aruco_modules(m["id"])
         x, y, w, _ = m["rect"]
-        rects += _module_rects(mat, ox + x, oy + y, w / mat.shape[0])
-    if geom["qr_rect"] is not None:
-        mat = qr_modules(cp["qr_payload"])
-        x, y, w, _ = geom["qr_rect"]
-        cell = w / max(mat.shape[0], 1)
-        # Payload may be shorter than the probe used for sizing: centre it.
-        pad = (w - mat.shape[0] * cell) / 2
-        rects += _module_rects(mat, ox + x + pad, oy + y + pad, cell)
-    if geom["label_rect"] is not None:
-        x, y, w, h = geom["label_rect"]
-        lines = coupon_label_lines(cp)
-        n = len(lines)
-        th = min(0.45 * h, 0.85 * h / (n + 0.6 * (n - 1)))  # cap height; 0.6 th between lines
-        rendered = [text_polygons(t, th) for t in lines]
-        widest = max(tw for _, tw in rendered)
-        s = min(1.0, w / widest) if widest > 0 else 1.0
-        block = (n + 0.6 * (n - 1)) * th * s
-        ty = oy + y + (h - block) / 2
-        for tpolys, tw in rendered:
-            tx = ox + x + (w - tw * s) / 2
+        rects += _module_rects(mat, x, y, w / mat.shape[0])
+    if frame.get("qr_rect"):
+        mat = qr_modules(frame["qr_payload"])
+        x, y, w, _ = frame["qr_rect"]
+        rects += _module_rects(mat, x, y, w / mat.shape[0])
+    if block.get("number_rect"):
+        nx, ny, nw, nh = block["number_rect"]
+        for cp in layout["coupons"]:
+            ox, oy = cp["offset_mm"]
+            th = 0.55 * nh
+            tpolys, tw = text_polygons(str(cp["index"]), th)
+            s = min(1.0, 0.9 * nw / tw) if tw > 0 else 1.0
+            tx = ox + nx + (nw - tw * s) / 2
+            ty = oy + ny + (nh - th * s) / 2
             polys += [np.column_stack([tx + p[:, 0] * s, ty + p[:, 1] * s]) for p in tpolys]
-            ty += 1.6 * th * s
     return rects, polys
 
 
@@ -484,15 +469,14 @@ def patch_pixels(level: float, shape: tuple[int, int], seed: int, patch_id: int)
 
 
 def render_patch_bitmap(layout: dict) -> np.ndarray:
-    """The patch grid of one coupon as uint8 (gaps = 255), at spec px/mm."""
-    geom = layout["coupon"]
+    """One block's patches as uint8 (gaps and number cell = 255), at spec px/mm."""
+    block = layout["block"]
     ppm = layout["spec"]["px_per_mm"]
-    gx, gy, gw, gh = geom["grid_rect"]
-    img = np.full((_px(gh, ppm), _px(gw, ppm)), 255, np.uint8)
-    for p in geom["patches"]:
+    bw, bh = block["size_mm"]
+    img = np.full((_px(bh, ppm), _px(bw, ppm)), 255, np.uint8)
+    for p in block["patches"]:
         x, y, w, h = p["rect"]
-        x0, y0 = _px(x - gx, ppm), _px(y - gy, ppm)
-        x1, y1 = _px(x - gx + w, ppm), _px(y - gy + h, ppm)
+        x0, y0, x1, y1 = _px(x, ppm), _px(y, ppm), _px(x + w, ppm), _px(y + h, ppm)
         img[y0:y1, x0:x1] = patch_pixels(p["level"], (y1 - y0, x1 - x0), layout["spec"]["seed"], p["id"])
     return img
 
@@ -504,17 +488,15 @@ def render_sheet(
     ppm = px_per_mm or layout["spec"]["px_per_mm"]
     sw, sh = layout["sheet_size_mm"]
     img = np.full((_px(sh, ppm), _px(sw, ppm)), 255, np.uint8)
-    geom = layout["coupon"]
-    for cp in layout["coupons"]:
-        ox, oy = cp["offset_mm"]
-        if patches:
-            for p in geom["patches"]:
+    if patches:
+        for cp in layout["coupons"]:
+            ox, oy = cp["offset_mm"]
+            for p in layout["block"]["patches"]:
                 x, y, w, h = p["rect"]
                 sl = np.s_[_px(oy + y, ppm) : _px(oy + y + h, ppm), _px(ox + x, ppm) : _px(ox + x + w, ppm)]
                 img[sl] = patch_pixels(p["level"], img[sl].shape, layout["spec"]["seed"], p["id"])
-        if not fiducials:
-            continue
-        rects, polys = fiducial_shapes(layout, cp)
+    if fiducials:
+        rects, polys = fiducial_shapes(layout)
         for x, y, w, h in rects:
             img[_px(y, ppm) : _px(y + h, ppm), _px(x, ppm) : _px(x + w, ppm)] = 0
         if polys:
@@ -557,30 +539,28 @@ def render_svg(layout: dict) -> str:
     Image.fromarray(bmp, mode="L").save(buf, format="PNG", dpi=(25.4 * ppm, 25.4 * ppm))
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     bw, bh = bmp.shape[1] / ppm, bmp.shape[0] / ppm
-    gx, gy, _, _ = layout["coupon"]["grid_rect"]
 
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
         f'width="{_fmt(sw)}mm" height="{_fmt(sh)}mm" viewBox="0 0 {_fmt(sw)} {_fmt(sh)}">',
         f"<!-- lasercal layout {layout['layout_hash']}: engrave 'patches-*' images in Grayscale mode "
-        f"(one setting per coupon, see labels); engrave 'fiducials' as a dark vector fill. "
-        f"Do not rescale coupons independently. -->",
+        f"(patches-N gets setting N from the printed legend); engrave 'fiducials' as a dark vector fill. "
+        f"Do not rescale blocks independently. -->",
     ]
     for cp in layout["coupons"]:
         ox, oy = cp["offset_mm"]
         lines.append(
-            f'<image id="patches-{cp["index"]}" x="{_fmt(ox + gx)}" y="{_fmt(oy + gy)}" '
+            f'<image id="patches-{cp["index"]}" x="{_fmt(ox)}" y="{_fmt(oy)}" '
             f'width="{_fmt(bw)}" height="{_fmt(bh)}" preserveAspectRatio="none" '
             f'style="image-rendering:pixelated" href="data:image/png;base64,{b64}" '
             f'xlink:href="data:image/png;base64,{b64}"/>'
         )
     lines.append('<g id="fiducials" fill="#000000" stroke="none">')
-    for cp in layout["coupons"]:
-        rects, polys = fiducial_shapes(layout, cp)
-        lines.append(f'<path id="fiducials-{cp["index"]}" d="{_rects_to_path(rects)}"/>')
-        if polys:
-            lines.append(f'<path id="label-{cp["index"]}" fill-rule="evenodd" d="{_polys_to_path(polys)}"/>')
+    rects, polys = fiducial_shapes(layout)
+    lines.append(f'<path id="markers" d="{_rects_to_path(rects)}"/>')
+    if polys:
+        lines.append(f'<path id="numbers" fill-rule="evenodd" d="{_polys_to_path(polys)}"/>')
     lines.append("</g>")
     lines.append("</svg>")
     return "\n".join(lines) + "\n"

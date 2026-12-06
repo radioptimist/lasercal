@@ -42,15 +42,14 @@ def test_wedge_values():
 
 def test_fractional_patches_are_dithered_to_their_mean():
     spec = TargetSpec(values=[10.0, 100.25, 180.5, 255.0], t_values=[0, 0.3, 0.6, 1], repeats=1, first_index=7,
-                      title="VERIFY", speeds_mm_s=[SPEED], powers_pct=[POWER])
+                      speeds_mm_s=[SPEED], powers_pct=[POWER])
     layout = build_layout(spec)
-    assert layout["coupons"][0]["marker_ids"] == [28, 29, 30, 31]
+    assert [m["id"] for m in layout["frame"]["markers"]] == [28, 29, 30, 31]
     bmp = render_patch_bitmap(layout).astype(float)
     ppm = spec.px_per_mm
-    gx, gy, _, _ = layout["coupon"]["grid_rect"]
-    for p in layout["coupon"]["patches"]:
+    for p in layout["block"]["patches"]:
         x, y, w, h = p["rect"]
-        px = bmp[round((y - gy) * ppm): round((y - gy + h) * ppm), round((x - gx) * ppm): round((x - gx + w) * ppm)]
+        px = bmp[round(y * ppm): round((y + h) * ppm), round(x * ppm): round((x + w) * ppm)]
         assert px.mean() == pytest.approx(p["level"], abs=0.06)
         if float(p["level"]).is_integer():
             assert px.std() == 0
@@ -87,7 +86,7 @@ def test_offset_and_shape_diagnosis():
 
     def patches(fn):
         return [{"patch_id": p["id"], "level": p["level"], "L": fn(p["t"]) + (0.2 if p["id"] % 2 else -0.2)}
-                for p in layout["coupon"]["patches"]]
+                for p in layout["block"]["patches"]]
 
     ur = prof["usable_range"]
     target = lambda t: ur["L_min"] + t * (ur["L_max"] - ur["L_min"])  # noqa: E731

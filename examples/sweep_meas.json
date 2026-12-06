@@ -1,11 +1,11 @@
 {
  "image": "examples/sweep_fake_phone.jpg",
- "layout_hash": "550c9da1",
+ "layout_hash": "4f776ffe",
  "spec": {
   "levels": 20,
-  "repeats": 2,
-  "patch_mm": 5.0,
-  "gap_mm": 2.0,
+  "repeats": 1,
+  "patch_mm": 4.0,
+  "gap_mm": 1.5,
   "marker_mm": 7.0,
   "quiet_mm": 2.0,
   "qr_module_mm": 0.5,
@@ -13,7 +13,7 @@
   "label": true,
   "seed": 0,
   "px_per_mm": 10.0,
-  "sheet_gap_mm": 4.0,
+  "sheet_gap_mm": 3.0,
   "speeds_mm_s": [
    100.0,
    200.0,
@@ -27,8 +27,7 @@
   ],
   "values": null,
   "t_values": null,
-  "first_index": 0,
-  "title": null
+  "first_index": 0
  },
  "coupons": [
   {
@@ -39,33 +38,33 @@
     "lines_per_cm": 100.0
    },
    "markers_used": 4,
-   "reprojection_rms_px": 1.239,
-   "photo_px_per_mm": 16.43,
+   "reprojection_rms_px": 1.803,
+   "photo_px_per_mm": 27.83,
    "qr": {
-    "version": 2,
+    "version": 3,
     "index": 0,
-    "layout_hash": "550c9da1"
+    "layout_hash": "4f776ffe"
    },
    "qr_layout_match": true,
-   "gap_minus_margin_L": 0.051,
-   "background_scatter_L": 0.492,
-   "lighting_range_ratio": 1.2119,
+   "gap_minus_margin_L": -0.115,
+   "background_scatter_L": 0.494,
+   "lighting_range_ratio": 1.2124,
    "clipped_fraction": 0.0,
    "homography_mm_to_px": [
     [
-     14.522724328398304,
-     -2.4848009612629762,
-     643.9781207344887
+     27.104734809492943,
+     -3.2669903421512925,
+     923.9173615361007
     ],
     [
-     -1.2193644568521296,
-     15.027159595910833,
-     924.8680673201823
+     2.5558488876955083,
+     26.92148289253444,
+     670.7181935810053
     ],
     [
-     -0.0008751057066970138,
-     -0.0006709343060037104,
-     0.9999999999999999
+     -0.00010751180687431344,
+     -0.0002993675266994548,
+     1.0
     ]
    ],
    "warnings": []
@@ -78,32 +77,32 @@
     "lines_per_cm": 100.0
    },
    "markers_used": 4,
-   "reprojection_rms_px": 1.299,
-   "photo_px_per_mm": 17.76,
+   "reprojection_rms_px": 1.803,
+   "photo_px_per_mm": 27.83,
    "qr": {
-    "version": 2,
-    "index": 1,
-    "layout_hash": "550c9da1"
+    "version": 3,
+    "index": 0,
+    "layout_hash": "4f776ffe"
    },
    "qr_layout_match": true,
-   "gap_minus_margin_L": -0.034,
-   "background_scatter_L": 0.509,
-   "lighting_range_ratio": 1.1193,
+   "gap_minus_margin_L": -0.115,
+   "background_scatter_L": 0.494,
+   "lighting_range_ratio": 1.2124,
    "clipped_fraction": 0.0,
    "homography_mm_to_px": [
     [
-     15.2593829770049,
-     -2.6078918177671384,
-     1516.1216866247953
+     27.104734809492943,
+     -3.2669903421512925,
+     923.9173615361007
     ],
     [
-     -1.2847203424478648,
-     15.792457068668988,
-     901.0704818355359
+     2.5558488876955083,
+     26.92148289253444,
+     670.7181935810053
     ],
     [
-     -0.0009217491020994651,
-     -0.0007033813637676253,
+     -0.00010751180687431344,
+     -0.0002993675266994548,
      1.0
     ]
    ],
@@ -117,33 +116,33 @@
     "lines_per_cm": 100.0
    },
    "markers_used": 4,
-   "reprojection_rms_px": 1.377,
-   "photo_px_per_mm": 19.28,
+   "reprojection_rms_px": 1.803,
+   "photo_px_per_mm": 27.83,
    "qr": {
-    "version": 2,
-    "index": 2,
-    "layout_hash": "550c9da1"
+    "version": 3,
+    "index": 0,
+    "layout_hash": "4f776ffe"
    },
    "qr_layout_match": true,
-   "gap_minus_margin_L": -0.173,
-   "background_scatter_L": 0.564,
-   "lighting_range_ratio": 1.1746,
+   "gap_minus_margin_L": -0.115,
+   "background_scatter_L": 0.494,
+   "lighting_range_ratio": 1.2124,
    "clipped_fraction": 0.0,
    "homography_mm_to_px": [
     [
-     16.077742758262783,
-     -2.748707764448786,
-     2481.4895486854243
+     27.104734809492943,
+     -3.2669903421512925,
+     923.9173615361007
     ],
     [
-     -1.3531593653826466,
-     16.6345321884596,
-     874.6889462507314
+     2.5558488876955083,
+     26.92148289253444,
+     670.7181935810053
     ],
     [
-     -0.0009705766917801946,
-     -0.0007429639919235177,
-     0.9999999999999999
+     -0.00010751180687431344,
+     -0.0002993675266994548,
+     1.0
     ]
    ],
    "warnings": []

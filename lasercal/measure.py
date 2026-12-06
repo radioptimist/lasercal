@@ -1,31 +1,31 @@
 """Measure an engraved coupon sheet from a photo or scan.
 
-Pipeline, per coupon found in the image
----------------------------------------
-1. **Detect** ArUco markers (``DICT_4X4_250``, sub-pixel corners). Coupon ``k``
-   owns IDs ``4k..4k+3``; at least 3 of its 4 markers must be found.
-2. **Register.** Fit the homography ``H`` (coupon mm -> image px) by least
+Pipeline, per sheet found in the image
+--------------------------------------
+1. **Detect** the sheet's four ArUco markers (``DICT_4X4_250``, sub-pixel
+   corners); at least 3 must be found.
+2. **Register.** Fit the homography ``H`` (sheet mm -> image px) by least
    squares to all detected marker corners (up to 16 point pairs) and report
    the RMS reprojection error.
 3. **Rectify.** The image is decoded to *linear* RGB first, then resampled onto
    a canonical grid of ``r`` px/mm (default 20), so interpolation happens in
    light, not in gamma-encoded code values.
-4. **Read the QR** code in the rectified coupon and check that its layout hash
-   matches the layout file.
+4. **Read the QR** code and check that its layout hash matches the layout file.
 5. **Flat-field.** Lighting multiplies reflectance, ``Y(x,y) = I(x,y) R(x,y)``,
    so we model unburned material in the log domain::
 
        log Y_bg(u,v) = sum_{i+j<=d} c_ij u^i v^j  +  delta * 1[gap]
 
-   over background pixels (patches, markers, QR and label masked out with a
-   margin). ``u, v`` are coupon coordinates scaled to [-1, 1]. ``1[gap]`` marks
-   background pixels *inside* the patch-grid bitmap. Pixels outside the bitmap
-   are never commanded, so ``exp(delta)`` is the gap white relative to true
+   over background pixels (patches, markers, QR and block numbers masked out
+   with a margin). ``u, v`` are sheet coordinates scaled to [-1, 1].
+   ``1[gap]`` marks background pixels *inside* a block's bitmap. Pixels outside
+   the bitmaps are never commanded, so ``exp(delta)`` is the gap white relative to true
    material white. If it is clearly below 1, XCS is firing the tube for white
    pixels (or smoke has stained the gaps). The fit is robust: iteratively
    reweighted least squares with Tukey's biweight, so dust, grain streaks and
    text anti-aliasing do not pull it. The flat field is ``F = exp(poly)``.
-6. **Sample** the central ``sample_frac`` (default 55 %) of each patch, away
+6. **Sample** the central ``sample_frac`` (default 45 %) of each patch of each
+   block (one result per block, i.e. per laser setting), away
    from edge effects and tube lag. Per pixel, the relative luminance is
    ``Y / F``. The patch value is ``L* = L*(median(Y/F))``, which equals the
    median of per-pixel L* because L* is monotone. The spread is
@@ -156,19 +156,18 @@ def apply_h(H: np.ndarray, pts) -> np.ndarray:
     return p[:, :2] / p[:, 2:]
 
 
-def coupon_homography(
-    markers: dict[int, np.ndarray], layout: dict, k: int, min_markers: int = 3
+def sheet_homography(
+    markers: dict[int, np.ndarray], layout: dict, min_markers: int = 3
 ) -> tuple[np.ndarray, int, float] | None:
-    """Least-squares homography coupon-mm -> image-px for coupon ``k``.
+    """Least-squares homography sheet-mm -> image-px from the frame markers.
 
     Returns (H, markers used, RMS reprojection error in px), or None.
     """
-    geom = layout["coupon"]
     src, dst = [], []
-    for corner, mid in enumerate(coupon_by_index(layout, k)["marker_ids"]):
-        if mid in markers:
-            src.append(np.asarray(geom["markers"][corner]["corners_mm"], float))
-            dst.append(markers[mid])
+    for m in layout["frame"]["markers"]:
+        if m["id"] in markers:
+            src.append(np.asarray(m["corners_mm"], float))
+            dst.append(markers[m["id"]])
 
     def fit(s, d):
         S, D = np.concatenate(s), np.concatenate(d)
@@ -202,12 +201,12 @@ def coupon_homography(
 
 
 def rect_to_mm(r: float) -> np.ndarray:
-    """Rectified pixel (centre convention) -> coupon mm."""
+    """Rectified pixel (centre convention) -> sheet mm."""
     return np.array([[1 / r, 0, 0.5 / r], [0, 1 / r, 0.5 / r], [0, 0, 1]])
 
 
 def rectify(lin: np.ndarray, H: np.ndarray, size_mm, r: float) -> tuple[np.ndarray, np.ndarray]:
-    """Resample linear RGB onto the canonical coupon grid. Returns (img, valid)."""
+    """Resample linear RGB onto the canonical sheet grid. Returns (img, valid)."""
     W, Hh = int(round(size_mm[0] * r)), int(round(size_mm[1] * r))
     M = H @ rect_to_mm(r)
     out = cv2.warpPerspective(
@@ -227,12 +226,17 @@ def _rect_mask(shape, rect_mm, r, grow_mm=0.0) -> np.ndarray:
     return m
 
 
-def background_masks(layout: dict, shape, r: float, margin_mm: float | None = None):
-    """(background, gap) boolean masks on the rectified grid.
+def _shift(rect, ox, oy):
+    x, y, w, h = rect
+    return [x + ox, y + oy, w, h]
 
-    ``gap`` is the subset of background inside the patch-grid bitmap.
+
+def background_masks(layout: dict, shape, r: float, margin_mm: float | None = None):
+    """(background, gap) boolean masks on the rectified sheet grid.
+
+    ``gap`` is the subset of background inside a block's bitmap.
     """
-    geom = layout["coupon"]
+    frame, block = layout["frame"], layout["block"]
     gap_mm = layout["spec"]["gap_mm"]
     if margin_mm is None:
         margin_mm = min(0.7, 0.25 * gap_mm)
@@ -240,15 +244,20 @@ def background_masks(layout: dict, shape, r: float, margin_mm: float | None = No
     edge = max(1, int(round(0.5 * r)))
     bg[:edge] = bg[-edge:] = False
     bg[:, :edge] = bg[:, -edge:] = False
-    for p in geom["patches"]:
-        bg &= ~_rect_mask(shape, p["rect"], r, margin_mm)
-    for m in geom["markers"]:
+    in_blocks = np.zeros(shape, bool)
+    bw, bh = block["size_mm"]
+    for cp in layout["coupons"]:
+        ox, oy = cp["offset_mm"]
+        in_blocks |= _rect_mask(shape, [ox, oy, bw, bh], r)
+        for p in block["patches"]:
+            bg &= ~_rect_mask(shape, _shift(p["rect"], ox, oy), r, margin_mm)
+        if block.get("number_rect"):
+            bg &= ~_rect_mask(shape, _shift(block["number_rect"], ox, oy), r, margin_mm)
+    for m in frame["markers"]:
         bg &= ~_rect_mask(shape, m["rect"], r, 1.0)
-    for key in ("qr_rect", "label_rect"):
-        if geom.get(key):
-            bg &= ~_rect_mask(shape, geom[key], r, 1.0)
-    gap = bg & _rect_mask(shape, geom["grid_rect"], r)
-    return bg, gap
+    if frame.get("qr_rect"):
+        bg &= ~_rect_mask(shape, frame["qr_rect"], r, 1.0)
+    return bg, bg & in_blocks
 
 
 # --------------------------------------------------------------------------
@@ -351,7 +360,7 @@ class CouponResult:
 
 
 def _read_qr(rect_lin: np.ndarray, layout: dict, r: float) -> dict | None:
-    rect = layout["coupon"].get("qr_rect")
+    rect = layout["frame"].get("qr_rect")
     if not rect:
         return None
     x, y, w, h = rect
@@ -373,31 +382,30 @@ def _read_qr(rect_lin: np.ndarray, layout: dict, r: float) -> dict | None:
     return None
 
 
-def measure_coupon(
+def measure_sheet(
     lin: np.ndarray,
     clip_mask: np.ndarray,
     layout: dict,
-    k: int,
     H: np.ndarray,
     *,
     r: float = 20.0,
-    sample_frac: float = 0.55,
+    sample_frac: float = 0.45,
     flat_degree: int = 2,
-) -> CouponResult:
-    geom = layout["coupon"]
-    cp = coupon_by_index(layout, k)
-    size = geom["size_mm"]
+) -> list[CouponResult]:
+    """Rectify the whole sheet once, flat-field it once, and sample every block."""
+    size = layout["sheet_size_mm"]
     rect, valid = rectify(lin, H, size, r)
     shape = rect.shape[:2]
 
-    # Photo resolution at the coupon centre: |dpx/dmm| from the homography Jacobian.
+    # Photo resolution at the sheet centre: |dpx/dmm| from the homography Jacobian.
     c = np.array(size) / 2
     d = apply_h(H, [c, c + [1, 0], c + [0, 1]])
     ex, ey = d[1] - d[0], d[2] - d[0]
     ppm_photo = float(np.sqrt(abs(ex[0] * ey[1] - ex[1] * ey[0])))
 
     qr = _read_qr(rect, layout, r)
-    qr_ok = None if qr is None else (qr.get("layout_hash") == layout["layout_hash"].lower() and qr.get("index") == k)
+    first = layout["coupons"][0]["index"]
+    qr_ok = None if qr is None else (qr.get("layout_hash") == layout["layout_hash"].lower() and qr.get("index") == first)
 
     Y = rect @ color.M_RGB_TO_XYZ[1].astype(np.float32)
     bg, gap = background_masks(layout, shape, r)
@@ -406,36 +414,39 @@ def measure_coupon(
     ff = fit_flat_field(Y, bg, gap, flat_degree)
     F = ff.evaluate().astype(np.float32)
 
-    # Clipping: fraction of saturated pixels within the coupon (any channel).
+    # Clipping: fraction of saturated pixels within the sheet (any channel).
     clip_rect = cv2.warpPerspective(
         clip_mask.astype(np.uint8), H @ rect_to_mm(r), (shape[1], shape[0]),
         flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
     ).astype(bool)
     clipped = float(clip_rect[valid].mean()) if valid.any() else 0.0
 
-    res = CouponResult(
-        index=k, settings=dict(cp["settings"]), H=H, n_markers=0, reproj_rms_px=float("nan"),
-        qr=qr, qr_hash_ok=qr_ok, flat=ff, clipped_frac=clipped, px_per_mm_photo=ppm_photo,
-    )
-
     half = sample_frac / 2
-    for p in geom["patches"]:
-        x, y, w, h = p["rect"]
-        cx, cy = x + w / 2, y + h / 2
-        y0, y1 = int(round((cy - half * h) * r)), int(round((cy + half * h) * r))
-        x0, x1 = int(round((cx - half * w) * r)), int(round((cx + half * w) * r))
-        sl = np.s_[y0:y1, x0:x1]
-        ok = valid[sl] & (F[sl] > 0)
-        n = int(ok.sum())
-        row = {"patch_id": p["id"], "level": p["level"], "x_mm": p["center_mm"][0], "y_mm": p["center_mm"][1], "n_px": n}
-        if n < 10:
-            row.update(L=float("nan"), L_mad=float("nan"))
-        else:
-            Lpx = color.y_to_lstar(np.clip(Y[sl][ok] / F[sl][ok], 0, None))
-            med = float(np.median(Lpx))
-            row.update(L=med, L_mad=float(1.4826 * np.median(np.abs(Lpx - med))))
-        res.patches.append(row)
-    return res
+    results = []
+    for cp in layout["coupons"]:
+        ox, oy = cp["offset_mm"]
+        res = CouponResult(
+            index=cp["index"], settings=dict(cp["settings"]), H=H, n_markers=0, reproj_rms_px=float("nan"),
+            qr=qr, qr_hash_ok=qr_ok, flat=ff, clipped_frac=clipped, px_per_mm_photo=ppm_photo,
+        )
+        for p in layout["block"]["patches"]:
+            x, y, w, h = _shift(p["rect"], ox, oy)
+            cx, cy = x + w / 2, y + h / 2
+            y0, y1 = int(round((cy - half * h) * r)), int(round((cy + half * h) * r))
+            x0, x1 = int(round((cx - half * w) * r)), int(round((cx + half * w) * r))
+            sl = np.s_[y0:y1, x0:x1]
+            ok = valid[sl] & (F[sl] > 0)
+            n = int(ok.sum())
+            row = {"patch_id": p["id"], "level": p["level"], "x_mm": round(cx, 4), "y_mm": round(cy, 4), "n_px": n}
+            if n < 10:
+                row.update(L=float("nan"), L_mad=float("nan"))
+            else:
+                Lpx = color.y_to_lstar(np.clip(Y[sl][ok] / F[sl][ok], 0, None))
+                med = float(np.median(Lpx))
+                row.update(L=med, L_mad=float(1.4826 * np.median(np.abs(Lpx - med))))
+            res.patches.append(row)
+        results.append(res)
+    return results
 
 
 def _check(res: CouponResult, layout: dict) -> None:
@@ -447,7 +458,7 @@ def _check(res: CouponResult, layout: dict) -> None:
         )
     reproj_mm = res.reproj_rms_px / max(res.px_per_mm_photo, 1e-9)  # resolution-independent
     if reproj_mm > 0.25:
-        w.append(f"markers disagree by {reproj_mm:.2f} mm (RMS): lens distortion or a warped coupon?")
+        w.append(f"markers disagree by {reproj_mm:.2f} mm (RMS): lens distortion or a warped sheet?")
     if res.clipped_frac > 0.002:
         w.append(f"{100 * res.clipped_frac:.1f}% of pixels are clipped: lower the exposure")
     if res.gap_dL < -0.75:
@@ -458,7 +469,7 @@ def _check(res: CouponResult, layout: dict) -> None:
     if res.flat.resid_L > 2.5:
         w.append(f"background scatter {res.flat.resid_L:.1f} L*: uneven lighting, glare or strong grain")
     if res.flat.range_ratio > 1.5:
-        w.append(f"lighting varies {res.flat.range_ratio:.2f}x across the coupon: use more even light")
+        w.append(f"lighting varies {res.flat.range_ratio:.2f}x across the sheet: use more even light")
     if res.px_per_mm_photo < 4:
         w.append(f"only {res.px_per_mm_photo:.1f} photo px per mm: get closer or use a higher resolution")
     bad = [p["patch_id"] for p in res.patches if not np.isfinite(p["L"])]
@@ -471,27 +482,27 @@ def measure_image(
     layout: dict,
     *,
     r: float = 20.0,
-    sample_frac: float = 0.55,
+    sample_frac: float = 0.45,
     flat_degree: int = 2,
     coupons: list[int] | None = None,
 ) -> tuple[list[CouponResult], dict[int, np.ndarray]]:
-    """Measure every coupon of ``layout`` that is visible in ``img``."""
-    wanted = coupons if coupons is not None else [cp["index"] for cp in layout["coupons"]]
-    wanted_ids = {mid for k in wanted for mid in coupon_by_index(layout, k)["marker_ids"]}
-    markers = detect_markers(to_uint8(img), wanted_ids)
+    """Measure every block (coupon) of ``layout``'s sheet if the sheet is in ``img``."""
+    for k in coupons or []:
+        coupon_by_index(layout, k)  # raises if absent
+    frame_ids = {m["id"] for m in layout["frame"]["markers"]}
+    markers = detect_markers(to_uint8(img), frame_ids)
+    found = sheet_homography(markers, layout)
+    if found is None:
+        return [], markers
+    H, n_mk, rms = found
     lin = to_linear(img)
     clip_mask = img.max(axis=-1) >= np.iinfo(img.dtype).max - (1 if img.dtype == np.uint8 else 64)
-
-    results = []
-    for k in wanted:
-        found = coupon_homography(markers, layout, k)
-        if found is None:
-            continue
-        H, n_mk, rms = found
-        res = measure_coupon(lin, clip_mask, layout, k, H, r=r, sample_frac=sample_frac, flat_degree=flat_degree)
+    results = measure_sheet(lin, clip_mask, layout, H, r=r, sample_frac=sample_frac, flat_degree=flat_degree)
+    for res in results:
         res.n_markers, res.reproj_rms_px = n_mk, rms
         _check(res, layout)
-        results.append(res)
+    if coupons is not None:
+        results = [res for res in results if res.index in coupons]
     return results, markers
 
 
@@ -587,31 +598,36 @@ def write_results(results: list[CouponResult], layout: dict, out: Path, image_pa
 
 
 def write_debug(path: Path, img: np.ndarray, layout: dict, results: list[CouponResult],
-                markers: dict[int, np.ndarray], sample_frac: float = 0.55) -> str:
-    """The photo with detected markers, coupon outlines and sample boxes drawn on."""
+                markers: dict[int, np.ndarray], sample_frac: float = 0.45) -> str:
+    """The photo with detected markers, sheet and block outlines, and sample boxes drawn on."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     over = cv2.cvtColor(to_uint8(img), cv2.COLOR_RGB2BGR).copy()
     sc = max(over.shape[:2]) / 1600
     th = max(1, int(round(2 * sc)))
-    geom = layout["coupon"]
     for mid, c in markers.items():
         cv2.polylines(over, [c.astype(np.int32)], True, (0, 255, 0), th)
         cv2.putText(over, str(mid), tuple(c[0].astype(int)), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * sc, (0, 255, 0), th)
-    half = sample_frac / 2
-    for res in results:
-        W, H = geom["size_mm"]
-        outline = apply_h(res.H, [[0, 0], [W, 0], [W, H], [0, H]])
-        cv2.polylines(over, [outline.astype(np.int32)], True, (255, 128, 0), th)
-        for p in geom["patches"]:
-            x, y, w, h = p["rect"]
-            cx, cy = x + w / 2, y + h / 2
-            box = [[cx - half * w, cy - half * h], [cx + half * w, cy - half * h],
-                   [cx + half * w, cy + half * h], [cx - half * w, cy + half * h]]
-            cv2.polylines(over, [apply_h(res.H, box).astype(np.int32)], True, (0, 220, 255), max(1, th // 2))
-        tag = f"#{res.index}" + (" QR ok" if res.qr_hash_ok else (" QR mismatch" if res.qr else " no QR"))
-        org = apply_h(res.H, [[2, -2]])[0].astype(int)
+    if results:
+        H = results[0].H
+        W, Hs = layout["sheet_size_mm"]
+        cv2.polylines(over, [apply_h(H, [[0, 0], [W, 0], [W, Hs], [0, Hs]]).astype(np.int32)], True, (255, 128, 0), th)
+        res0 = results[0]
+        tag = "QR ok" if res0.qr_hash_ok else ("QR mismatch" if res0.qr else "no QR")
+        org = apply_h(H, [[0, -2]])[0].astype(int)
         cv2.putText(over, tag, tuple(org), cv2.FONT_HERSHEY_SIMPLEX, 1.0 * sc, (255, 0, 255), th + 1)
+        bw, bh = layout["block"]["size_mm"]
+        half = sample_frac / 2
+        for res in results:
+            ox, oy = coupon_by_index(layout, res.index)["offset_mm"]
+            outline = [[ox, oy], [ox + bw, oy], [ox + bw, oy + bh], [ox, oy + bh]]
+            cv2.polylines(over, [apply_h(H, outline).astype(np.int32)], True, (255, 128, 0), max(1, th // 2))
+            for p in layout["block"]["patches"]:
+                x, y, w, h = _shift(p["rect"], ox, oy)
+                cx, cy = x + w / 2, y + h / 2
+                box = [[cx - half * w, cy - half * h], [cx + half * w, cy - half * h],
+                       [cx + half * w, cy + half * h], [cx - half * w, cy + half * h]]
+                cv2.polylines(over, [apply_h(H, box).astype(np.int32)], True, (0, 220, 255), max(1, th // 2))
     over = cv2.resize(over, (int(over.shape[1] / sc), int(over.shape[0] / sc)), interpolation=cv2.INTER_AREA)
     cv2.imwrite(str(path), over)
     return str(path)
@@ -623,5 +639,5 @@ def run(image: Path, layout_path: Path, out: Path, debug: Path | None = None, **
     results, markers = measure_image(img, layout, **kw)
     paths = write_results(results, layout, out, str(image))
     if debug is not None:
-        paths["debug"] = write_debug(debug, img, layout, results, markers, kw.get("sample_frac", 0.55))
+        paths["debug"] = write_debug(debug, img, layout, results, markers, kw.get("sample_frac", 0.45))
     return results, markers, paths

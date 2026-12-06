@@ -15,9 +15,24 @@ in g for every material. All shape constraints below are stated for ``z``.
 
 2. Noise scale
 --------------
-``sigma`` = pooled standard deviation of repeats of the same level
-(``sqrt(mean_g var_g)``). It includes material variation (grain, local focus),
-which is the noise that matters for an engraving. The plateau tolerance is::
+``sigma`` is the patch-to-patch scatter. It includes material variation
+(grain, local focus), which is the noise that matters for an engraving.
+
+* With repeats (4 or more levels engraved more than once): the pooled standard
+  deviation of repeats, ``sqrt(mean_g var_g)``.
+* Without (the default sheet engraves each level once): from how far each
+  level's value departs from the straight line through its two neighbours.
+  For levels ``g_a < g_i < g_b`` with weights ``w_a = (g_b - g_i)/(g_b - g_a)``
+  and ``w_b = 1 - w_a``, the residual ``r_i = L_i - (w_a L_a + w_b L_b)`` of
+  pure noise has variance ``sigma^2 (1 + w_a^2 + w_b^2)``, so::
+
+      sigma = 1.4826 * median |r_i / sqrt(1 + w_a^2 + w_b^2)|
+
+  The median ignores the few residuals where the curve truly bends sharply
+  (e.g. the cliff next to white); on a smooth curve it slightly overestimates
+  the noise, which errs on the side of counting fewer tones.
+
+The plateau tolerance is::
 
     tol = max(0.5, 2.5 sigma / sqrt(n_rep))      [L* units]
 
@@ -177,6 +192,19 @@ def inverse_from_curve(g, L, direction, g_lo, g_hi, L_target) -> np.ndarray:
     return np.interp(direction * np.asarray(L_target, float), zs, gs)
 
 
+def neighbour_noise(levels: np.ndarray, L: np.ndarray) -> float:
+    """Noise estimate without repeats (module docstring, section 2)."""
+    g = np.asarray(levels, float)
+    L = np.asarray(L, float)
+    if len(g) < 5:
+        return 0.5
+    ga, gi, gb = g[:-2], g[1:-1], g[2:]
+    wa = (gb - gi) / (gb - ga)
+    wb = 1.0 - wa
+    r = (L[1:-1] - (wa * L[:-2] + wb * L[2:])) / np.sqrt(1.0 + wa**2 + wb**2)
+    return float(1.4826 * np.median(np.abs(r)))
+
+
 def aggregate(g: np.ndarray, L: np.ndarray):
     levels = np.unique(g)
     mean = np.array([L[g == v].mean() for v in levels])
@@ -207,7 +235,7 @@ def fit_curve(
     levels, mean, sd, n = aggregate(g, L)
     s = 1 if np.corrcoef(g, L)[0, 1] >= 0 else -1
     var = sd[np.isfinite(sd)] ** 2
-    sigma = float(np.sqrt(var.mean())) if var.size else 0.5
+    sigma = float(np.sqrt(var.mean())) if var.size >= 4 else neighbour_noise(levels, mean)
     sigma = max(sigma, 0.1)
     n_rep = float(np.median(n))
     if tol is None:

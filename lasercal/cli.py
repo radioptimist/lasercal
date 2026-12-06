@@ -45,19 +45,20 @@ def cmd_target(a: argparse.Namespace) -> int:
     )
     layout = write_target(spec, Path(a.out))
     sw, sh = layout["sheet_size_mm"]
-    cw, ch = layout["coupon"]["size_mm"]
+    bw, bh = layout["block"]["size_mm"]
     p = layout["_paths"]
     n = len(layout["coupons"])
     print(f"Wrote {p['svg']}\n      {p['png']}\n      {p['layout']}")
     span = f" in gray {values[0]}..{values[-1]}" if values else ""
-    print(f"Layout {layout['layout_hash']}: {n} coupon(s), {spec.levels} levels{span} x {spec.repeats} repeats")
-    print(f"Sheet size: {sw:g} x {sh:g} mm   (each coupon {cw:g} x {ch:g} mm)")
+    print(f"Layout {layout['layout_hash']}: {n} block(s), {spec.levels} levels{span} x {spec.repeats} repeat(s)")
+    print(f"Sheet size: {sw:g} x {sh:g} mm   (each block {bw:g} x {bh:g} mm)")
     first, last = layout["coupons"][0], layout["coupons"][-1]
-    print(f"Coupons #{first['index']}..#{last['index']} (marker IDs {first['marker_ids'][0]}..{last['marker_ids'][-1]}). "
-          "Sheets whose numbers don't overlap can share one photo.")
+    ids = [m["id"] for m in layout["frame"]["markers"]]
+    print(f"Blocks #{first['index']}..#{last['index']}, sheet marker IDs {ids[0]}..{ids[-1]}. "
+          "Sheets with different --first-coupon numbers can share one photo.")
     print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
     if n > 1 or layout["coupons"][0]["settings"]["speed_mm_s"] is not None:
-        print("Set each coupon's patch image (patches-N) to Grayscale with these settings:")
+        print("Set each block's patch image (patches-N) to Grayscale with these settings:")
         for cp in layout["coupons"]:
             print(f"  {coupon_label(cp)}")
     return 0
@@ -103,18 +104,20 @@ def cmd_measure(a: argparse.Namespace) -> int:
         flat_degree=a.flat_degree,
         coupons=[int(x) for x in a.coupons.split(",")] if a.coupons else None,
     )
-    print(f"Detected {len(markers)} marker(s); measured {len(results)} coupon(s).")
+    if not results:
+        print(f"Sheet not found ({len(markers)} of its 4 markers detected; 3 are needed). "
+              "Check the layout file, and the markers in a --debug overlay.")
+        return 1
+    r0 = results[0]
+    qr = "QR ok" if r0.qr_hash_ok else ("QR MISMATCH" if r0.qr else "no QR")
+    print(f"Sheet found: {r0.n_markers}/4 markers, {qr}, {r0.px_per_mm_photo:.1f} px/mm, "
+          f"gap-margin {r0.gap_dL:+.2f} L*. Measured {len(results)} block(s):")
     for r in results:
-        qr = "QR ok" if r.qr_hash_ok else ("QR MISMATCH" if r.qr else "no QR")
         Ls = [p["L"] for p in r.patches if p["L"] == p["L"]]
         rng = f"L* {min(Ls):.1f}..{max(Ls):.1f}" if Ls else "no patches"
-        print(f"  #{r.index:<3} {_settings_str(r.settings):<24} {r.n_markers}/4 markers, {qr}, {rng}, "
-              f"{r.px_per_mm_photo:.1f} px/mm, gap-margin {r.gap_dL:+.2f} L*")
-        for w in r.warnings:
-            print(f"       WARNING: {w}")
-    if not results:
-        print("No coupons found. Check the layout file, and the markers in a --debug overlay.")
-        return 1
+        print(f"  #{r.index:<3} {_settings_str(r.settings):<24} {rng}")
+    for w in dict.fromkeys(w for r in results for w in r.warnings):  # sheet-wide: print each once
+        print(f"WARNING: {w}")
     print("Wrote " + "\n      ".join([paths["patches"], paths["levels"], paths["summary"]]
                                    + ([paths["debug"]] if "debug" in paths else [])))
     return 0
@@ -294,20 +297,20 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--levels", type=int, default=20, help="number of gray levels (spanning 0..255 by default)")
     t.add_argument("--gray-range", help="LO,HI: spread the levels over this gray range only, e.g. 230,255")
     t.add_argument("--values", help="explicit comma list of grays to use as the levels (overrides --levels)")
-    t.add_argument("--repeats", type=int, default=2, help="copies of each level per coupon")
-    t.add_argument("--patch-mm", type=float, default=5.0)
-    t.add_argument("--gap-mm", type=float, default=2.0)
+    t.add_argument("--repeats", type=int, default=1, help="copies of each level per block")
+    t.add_argument("--patch-mm", type=float, default=4.0)
+    t.add_argument("--gap-mm", type=float, default=1.5)
     t.add_argument("--marker-mm", type=float, default=7.0)
     t.add_argument("--quiet-mm", type=float, default=2.0, help="white margin around markers and grid")
     t.add_argument("--px-per-mm", type=float, default=10.0, help="bitmap resolution (10 px/mm = 254 DPI)")
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--first-coupon", type=int, default=0,
-                   help="number coupons from N (marker IDs 4N..); give sheets non-overlapping numbers to share a photo")
-    t.add_argument("--speeds", help="comma list of speeds (mm/s): one coupon column per speed")
-    t.add_argument("--powers", help="comma list of powers (%%): one coupon row per power")
-    t.add_argument("--lines-per-cm", help="comma list of lines/cm: one coupon row per value (per power)")
+                   help="number blocks from N (sheet marker IDs 4N..4N+3); sheets with different numbers can share a photo")
+    t.add_argument("--speeds", help="comma list of speeds (mm/s): one block column per speed")
+    t.add_argument("--powers", help="comma list of powers (%%): one block row per power")
+    t.add_argument("--lines-per-cm", help="comma list of lines/cm: one block row per value (per power)")
     t.add_argument("--no-qr", action="store_true", help="omit the QR code")
-    t.add_argument("--no-label", action="store_true", help="omit the settings label")
+    t.add_argument("--no-label", action="store_true", help="omit the engraved block numbers")
     t.set_defaults(func=cmd_target)
 
     s = sub.add_parser(
@@ -334,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--debug", help="write an overlay image here (detected markers and sample boxes)")
     m.add_argument("--coupons", help="comma list of coupon indices to measure (default: all found)")
     m.add_argument("--rect-px-per-mm", type=float, default=20.0, help="rectification resolution")
-    m.add_argument("--sample-frac", type=float, default=0.55, help="central fraction of each patch to sample")
+    m.add_argument("--sample-frac", type=float, default=0.45, help="central fraction of each patch to sample")
     m.add_argument("--flat-degree", type=int, default=2, help="polynomial degree of the lighting model")
     m.set_defaults(func=cmd_measure)
 
@@ -384,8 +387,8 @@ def build_parser() -> argparse.ArgumentParser:
     vm.add_argument("--steps", type=int, default=16, help="number of evenly spaced desired tones")
     vm.add_argument("--repeats", type=int, default=2)
     vm.add_argument("--index", type=int, default=60, help="coupon index (marker IDs 4*index..4*index+3)")
-    vm.add_argument("--patch-mm", type=float, default=5.0)
-    vm.add_argument("--gap-mm", type=float, default=2.0)
+    vm.add_argument("--patch-mm", type=float, default=4.0)
+    vm.add_argument("--gap-mm", type=float, default=1.5)
     vm.add_argument("--px-per-mm", type=float, help="default: profile lines/cm / 10")
     vm.add_argument("--seed", type=int, default=0)
     vm.set_defaults(func=cmd_verify_make)

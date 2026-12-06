@@ -24,14 +24,17 @@ def layout():
 
 
 def errors(results, truth):
-    out = []
-    for r in results:
-        Lt = np.array(truth["coupons"][r.index]["L_true"])
-        out += [p["L"] - Lt[p["level"]] for p in r.patches]
-    return np.array(out)
+    true_L = {c["index"]: np.array(c["L_true"]) for c in truth["coupons"]}
+    return np.array([p["L"] - true_L[r.index][p["level"]] for r in results for p in r.patches])
 
 
-@pytest.mark.parametrize("capture, tol", [("scan", 1.0), ("phone", 1.5)])
+def frame_ids(layout):
+    return {m["id"] for m in layout["frame"]["markers"]}
+
+
+# 4 mm patches at 400 mm/s: the simulated tube lag (0.4 mm) reaches ~1 L* into the
+# sampled centre. Still about half a visible step; slower settings do better.
+@pytest.mark.parametrize("capture, tol", [("scan", 1.5), ("phone", 1.5)])
 def test_measure_matches_truth(layout, capture, tol):
     img, truth = simulate(layout, get_material("basswood"), get_camera(capture, **SMALL), seed=5)
     results, _ = measure_image(img, layout)
@@ -48,7 +51,9 @@ def test_measure_matches_truth(layout, capture, tol):
 
 
 def test_upside_down_photo_of_lightening_material(layout):
-    cam = get_camera("phone", rotation_deg=180, **SMALL)
+    # Burned slate is the bright part of the scene: expose for it (a phone metering on
+    # this small sheet clips the brightest patches, which measure flags as "clipped").
+    cam = get_camera("phone", rotation_deg=180, exposure=0.6, **SMALL)
     img, truth = simulate(layout, get_material("slate"), cam, seed=2)
     results, _ = measure_image(img, layout)
     assert len(results) == 2
@@ -72,22 +77,24 @@ def test_detects_xcs_burning_white_pixels(layout):
 def test_survives_a_missing_marker_and_skips_with_two_missing(layout):
     img, truth = simulate(layout, get_material("basswood"), get_camera("scan"), seed=4)
     H = np.array(truth["homography_mm_to_px"])
-    geom = layout["coupon"]
 
-    def blot(coupon, corner):
-        ox, oy = layout["coupons"][coupon]["offset_mm"]
-        x, y, w, h = geom["markers"][corner]["rect"]
-        pts = np.array([[ox + x - 1, oy + y - 1, 1], [ox + x + w + 1, oy + y + h + 1, 1]]) @ H.T
+    def blot(im, corner):
+        x, y, w, h = layout["frame"]["markers"][corner]["rect"]
+        pts = np.array([[x - 1, y - 1, 1], [x + w + 1, y + h + 1, 1]]) @ H.T
         (x0, y0), (x1, y1) = (pts[:, :2] / pts[:, 2:]).astype(int)
-        img[y0:y1, x0:x1] = img[y0 - 5, x0 - 5]
+        im[y0:y1, x0:x1] = im[max(y0 - 5, 0), max(x0 - 5, 0)]
 
-    blot(0, 2)
-    blot(1, 0)
-    blot(1, 3)
-    results, _ = measure_image(img, layout)
-    assert [r.index for r in results] == [0]
+    one = img.copy()
+    blot(one, 2)
+    results, _ = measure_image(one, layout)
+    assert [r.index for r in results] == [0, 1]
     assert results[0].n_markers == 3
-    assert np.abs(errors(results, truth)).max() < 1.0
+    assert np.abs(errors(results, truth)).max() < 1.5  # includes the 400 mm/s block (tube lag)
+
+    two = one.copy()
+    blot(two, 0)
+    results, _ = measure_image(two, layout)
+    assert results == []
 
 
 def test_wrong_layout_is_flagged(layout):
@@ -101,7 +108,7 @@ def test_wrong_layout_is_flagged(layout):
 
 def test_flat_field_recovers_illumination_and_gap_offset(layout):
     r = 10.0
-    W, H = layout["coupon"]["size_mm"]
+    W, H = layout["sheet_size_mm"]
     shape = (int(round(H * r)), int(round(W * r)))
     bg, gap = background_masks(layout, shape, r)
     v, u = np.mgrid[-1 : 1 : shape[0] * 1j, -1 : 1 : shape[1] * 1j]
@@ -122,11 +129,11 @@ def test_cli_outputs(layout, tmp_path):
     paths = write_simulation(img, _, tmp_path / "scan.png")
     results, _, out = run(paths["image"], lp, tmp_path / "meas.csv", debug=tmp_path / "dbg.png")
     rows = list(csv.DictReader(open(out["patches"])))
-    assert len(rows) == 2 * len(layout["coupon"]["patches"])
+    assert len(rows) == 2 * len(layout["block"]["patches"])
     assert rows[0].keys() >= {"coupon", "speed_mm_s", "lines_per_cm", "level", "L", "L_mad", "n_px"}
     lv = list(csv.DictReader(open(out["levels"])))
     assert len(lv) == 2 * 16
-    assert all(int(r["n_patches"]) >= 2 for r in lv)
+    assert all(int(r["n_patches"]) >= 1 for r in lv)
     summ = json.loads(open(out["summary"]).read())
     assert summ["coupons"][0]["qr_layout_match"] is True
     assert Path(out["debug"]).exists()
@@ -142,9 +149,9 @@ def test_pale_markers_like_a_real_maple_burn(layout):
 
     pale = get_material("basswood", fiducial_D=0.2)
     img, truth = simulate(layout, pale, get_camera("phone", **SMALL), seed=6)
-    valid = {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+    valid = frame_ids(layout)
     standard = set(detect_markers(to_uint8(img))) & valid
-    assert len(standard) < 4  # the old detector could not measure even one coupon reliably
+    assert len(standard) < 3  # the old detector could not register the sheet
 
     results, markers = measure_image(img, layout)
     assert set(markers) == valid
@@ -156,7 +163,7 @@ def test_lenient_passes_never_return_foreign_ids(layout):
     img, _ = simulate(layout, get_material("basswood", fiducial_D=0.15), get_camera("phone", **SMALL), seed=2)
     from lasercal.measure import detect_markers, to_uint8
 
-    valid = {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+    valid = frame_ids(layout)
     assert set(detect_markers(to_uint8(img), valid)) <= valid
 
 
@@ -178,7 +185,7 @@ def test_two_sheets_share_one_photo():
     for layout, truth, expect in ((sheet_a, truth_a, [0, 1]), (sheet_b, truth_b, [2, 3])):
         results, markers = measure_image(photo, layout)
         assert [r.index for r in results] == expect
-        assert set(markers) == {m for cp in layout["coupons"] for m in cp["marker_ids"]}
+        assert set(markers) == frame_ids(layout)
         true_L = {c["index"]: np.array(c["L_true"]) for c in truth["coupons"]}
         for r in results:
             assert r.qr_hash_ok

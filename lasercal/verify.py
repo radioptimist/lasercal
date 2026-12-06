@@ -67,8 +67,8 @@ def make_verify_target(
     index: int = VERIFY_INDEX,
     seed: int = 0,
     px_per_mm: float | None = None,
-    patch_mm: float = 5.0,
-    gap_mm: float = 2.0,
+    patch_mm: float = 4.0,
+    gap_mm: float = 1.5,
     profile_path: str | None = None,
 ) -> dict:
     md = profile["metadata"]
@@ -80,7 +80,7 @@ def make_verify_target(
         levels=steps, repeats=repeats, patch_mm=patch_mm, gap_mm=gap_mm, seed=seed,
         px_per_mm=px_per_mm or (lpc / 10.0 if lpc else 10.0),
         speeds_mm_s=[md.get("speed_mm_s")], powers_pct=[md.get("power_pct")], lines_per_cm=[lpc],
-        values=g.tolist(), t_values=t.tolist(), first_index=index, title="VERIFY",
+        values=g.tolist(), t_values=t.tolist(), first_index=index,
     )
     extra = {"verify": {"steps": steps, "t": t.tolist(), "g": g.tolist(), "L_target": np.round(L, 4).tolist(),
                         "profile_path": profile_path, "profile": profile}}
@@ -128,7 +128,7 @@ def analyse_wedge(patches: list[dict], layout: dict, jnd: float = JND) -> Verify
     """Compare measured patches of a verification coupon with their targets."""
     v = layout["verify"]
     ur = v["profile"]["usable_range"]
-    t_of = {p["id"]: p["t"] for p in layout["coupon"]["patches"]}
+    t_of = {p["id"]: p["t"] for p in layout["block"]["patches"]}
     pt = np.array([t_of[p["patch_id"]] for p in patches], float)
     pg = np.array([p["level"] for p in patches], float)
     pL = np.array([p["L"] for p in patches], float)

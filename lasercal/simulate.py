@@ -252,15 +252,14 @@ def engrave(layout: dict, m: MaterialModel, rng: np.random.Generator, margin_mm:
     grain = wood_grain((H, W), ppm, m.grain_period_mm, rng)
     D = np.zeros((H, W), np.float32)
 
-    bmp = render_patch_bitmap(layout).astype(np.float32)
-    gx, gy, _, _ = layout["coupon"]["grid_rect"]
+    bmp = render_patch_bitmap(layout).astype(np.float32)  # one block; identical for every setting
     for cp in layout["coupons"]:
         speed, power, lpc = coupon_settings(cp, m)
         P = m.tube_output(m.commanded_power(bmp, power))
         P = _lag(P, m.tau_s * speed * ppm)
         ox, oy = cp["offset_mm"]
-        r0 = int(round((oy + gy + margin_mm) * ppm))
-        c0 = int(round((ox + gx + margin_mm) * ppm))
+        r0 = int(round((oy + margin_mm) * ppm))
+        c0 = int(round((ox + margin_mm) * ppm))
         sl = np.s_[r0 : r0 + P.shape[0], c0 : c0 + P.shape[1]]
         E0_scale = 1.0 + m.grain_burn * grain[sl]
         D[sl] = m._D_from_power(P, speed, lpc, E0_scale)

@@ -18,7 +18,8 @@ from lasercal.target import TargetSpec, build_layout
 def layout():
     # Large patches: this test checks the simulator itself with a crude point
     # sampler, so keep tube-lag edge effects (0.4 mm at 400 mm/s) well away.
-    return build_layout(TargetSpec(levels=16, repeats=2, patch_mm=8, gap_mm=3, marker_mm=10,
+    # No block numbers, so the sampler's ring of bare surface never hits text.
+    return build_layout(TargetSpec(levels=16, repeats=2, patch_mm=8, gap_mm=3, marker_mm=10, label=False,
                                    speeds_mm_s=[150, 400], powers_pct=[50]))
 
 
@@ -35,7 +36,7 @@ def sample_patches(img, layout, truth, coupon_index):
     ox, oy = cp["offset_mm"]
     gap = layout["spec"]["gap_mm"]
     out = []
-    for p in layout["coupon"]["patches"]:
+    for p in layout["block"]["patches"]:
         x, y, w, h = p["rect"]
         cx, cy = ox + x + w / 2, oy + y + h / 2
         u = np.linspace(-0.25, 0.25, 9)
