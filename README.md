@@ -987,9 +987,32 @@ Two dither test sheets and one calibration sheet with a dither ladder, all on ma
 - The cells darker than gray ~111 burn very deep at 32 mm/s and 30%, but they're all the same black,
   so the profile never uses them.
 
+### First image: a photo on maple
+
+A color photo, 80 mm wide, run through `apply` with the 32 mm/s maple profile
+(`profiles/maple_32mms_30pct.json`) and engraved at 32 mm/s, 30%, 100 lines/cm:
+
+- **It worked.** The highlights have real gradation (faces, fur, sky) instead of jumping from the
+  lightest burn straight to bare wood. The dotted light tones and the power-made dark tones blend
+  without a visible seam.
+- **One flaw: a strip about 10 mm wide, running along the scan lines,** where the dotted light areas
+  came out darker. The dark, solid areas barely changed. Along the scan lines means it covers a
+  stretch of *time*: at 32 mm/s each line takes about 3 s, so roughly 4–5 minutes, with sharp start
+  and end edges. Nothing in `apply` can make a band like that (every row is processed the same way),
+  so the laser's output changed for a while. A thunderstorm was going on during the burn, so mains
+  voltage is the prime suspect; a cooling or warm-up change is the other possibility.
+- **Dotted highlights are the most sensitive part of the process.** Single light dots sit right at
+  the tube's firing threshold, so a small change in power changes how many of them fire. A solid
+  dark burn hides the same change. Power stability matters more with the dither ladder than without
+  it.
+- **To avoid it:** don't engrave during storms, or run the laser from an online (double-conversion)
+  UPS or a voltage regulator; let the machine warm up for a few minutes before a long job. If strips
+  keep appearing at random places, suspect mains power; if they appear at about the same time into
+  every job, suspect cooling or warm-up.
+
 ## Limitations and open questions
 
-- **Validated only lightly on real engravings** (two maple burns so far). Real wood is noisier than
+- **Validated only lightly on real engravings** (a few maple sheets and one photo so far). Real wood is noisier than
   the simulator, char can be glossy, and phones process images.
 - **XCS internals are unverified:** how it maps gray to power (an assumption that doesn't matter,
   because calibration is end to end), whether it honours PNG DPI (so always type the size in),
@@ -1003,8 +1026,9 @@ Two dither test sheets and one calibration sheet with a dither ladder, all on ma
   the layout file, so measurement works without them.
 - **Settings are part of the profile.** A different lines/cm, focus, number of passes, or XCS image
   adjustment means you need a new calibration.
-- **The light-gap dithering is new** and so far checked only against its own calibration sheet;
-  the first real image burns will tell how well dotted highlights hold up.
+- **The light-gap dithering is new.** One real photo looked right, but dotted highlights are
+  sensitive to the laser's power stability (see
+  [First image: a photo on maple](#first-image-a-photo-on-maple)).
 - **Possible future work:** a detail/resolution test pattern; checking dotted tones in `verify`;
   a phone app.
 
