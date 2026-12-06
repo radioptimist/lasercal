@@ -425,7 +425,7 @@ def read_measurements(path: Path) -> dict[int, dict]:
                 },
             )
             L = _num(row.get("L"))
-            if L is None:
+            if L is None or row.get("coverage"):  # dither test patches aren't tone-curve data
                 continue
             d["g"].append(float(row["level"]))
             d["L"].append(L)

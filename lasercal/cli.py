@@ -18,6 +18,8 @@ def cmd_target(a: argparse.Namespace) -> int:
 
     if a.gray_range and a.values:
         raise ValueError("use either --gray-range or --values, not both")
+    if a.dither_dots and (a.gray_range or a.values):
+        raise ValueError("a dither test sheet sets its own patches: don't combine --dither-dots with --values/--gray-range")
     values = None
     if a.gray_range:
         lo, hi = _floats(a.gray_range)
@@ -38,6 +40,8 @@ def cmd_target(a: argparse.Namespace) -> int:
         label=not a.no_label,
         seed=a.seed,
         first_index=a.first_coupon,
+        dither_dots=_floats(a.dither_dots) if a.dither_dots else None,
+        dither_coverages=[c / 100 for c in _floats(a.dither_coverages)] if a.dither_coverages else None,
         px_per_mm=a.px_per_mm,
         speeds_mm_s=_floats(a.speeds) if a.speeds else [None],
         powers_pct=_floats(a.powers) if a.powers else [None],
@@ -50,13 +54,22 @@ def cmd_target(a: argparse.Namespace) -> int:
     n = len(layout["coupons"])
     print(f"Wrote {p['svg']}\n      {p['png']}\n      {p['layout']}")
     span = f" in gray {values[0]}..{values[-1]}" if values else ""
-    print(f"Layout {layout['layout_hash']}: {n} block(s), {spec.levels} levels{span} x {spec.repeats} repeat(s)")
+    if spec.dither_dots:
+        kinds = len(layout["block"]["patches"])
+        print(f"Layout {layout['layout_hash']}: {n} block(s), dither test: dot grays "
+              f"{', '.join(f'{d:g}' for d in spec.dither_dots)} mixed with bare wood ({kinds} patches per block)")
+        print(f"Keep the image at {spec.px_per_mm:g} px/mm = your lines/cm / 10, so each pixel is one scan line.")
+    else:
+        print(f"Layout {layout['layout_hash']}: {n} block(s), {spec.levels} levels{span} x {spec.repeats} repeat(s)")
     print(f"Sheet size: {sw:g} x {sh:g} mm   (each block {bw:g} x {bh:g} mm)")
     first, last = layout["coupons"][0], layout["coupons"][-1]
     ids = [m["id"] for m in layout["frame"]["markers"]]
     print(f"Blocks #{first['index']}..#{last['index']}, sheet marker IDs {ids[0]}..{ids[-1]}. "
           "Sheets with different --first-coupon numbers can share one photo.")
-    print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
+    if spec.dither_dots:
+        print("In XCS: set the sheet's size to exactly this. Don't scale it: the dither patterns only work at 1 pixel per line.")
+    else:
+        print("In XCS: set the sheet's size to exactly this (or scale it uniformly and note the factor).")
     if n > 1 or layout["coupons"][0]["settings"]["speed_mm_s"] is not None:
         print("Set each block's patch image (patches-N) to Grayscale with these settings:")
         for cp in layout["coupons"]:
@@ -304,6 +317,9 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--levels", type=int, default=20, help="number of gray levels (spanning 0..255 by default)")
     t.add_argument("--gray-range", help="LO,HI: spread the levels over this gray range only, e.g. 230,255")
     t.add_argument("--values", help="explicit comma list of grays to use as the levels (overrides --levels)")
+    t.add_argument("--dither-dots", help="dither test sheet: comma list of dot grays to mix with bare pixels, e.g. 240,0")
+    t.add_argument("--dither-coverages",
+                   help="dither test sheet: comma list of dot coverages in %% [0,5,10,20,35,50,65,80,90,95,100]")
     t.add_argument("--repeats", type=int, default=1, help="copies of each level per block")
     t.add_argument("--patch-mm", type=float, default=4.0)
     t.add_argument("--gap-mm", type=float, default=1.5)

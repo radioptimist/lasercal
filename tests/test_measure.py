@@ -211,3 +211,29 @@ def test_blocks_displaced_from_the_layout_are_found(layout):
         assert np.allclose(r.shift_mm, moves[r.index], atol=0.15), (r.index, r.shift_mm)
     assert np.abs(errors(results, truth)).max() < 1.5
     assert any("found 2.0 mm from where the markers put it" in w for w in results[0].warnings)
+
+
+def test_dither_sheet_measures_mean_light():
+    """Dithered patches: lightness of the average light, falling with coverage."""
+    from lasercal.fit import read_measurements
+
+    sheet = build_layout(TargetSpec(speeds_mm_s=[128], powers_pct=[30], lines_per_cm=100, dither_dots=[240, 0]))
+    xcs = get_material("basswood", xcs_floor_pct=12, xcs_white_cutoff=250)  # gray 240 burns, as on real XCS
+    img, truth = simulate(sheet, xcs, get_camera("scan"), seed=3)
+    results, _ = measure_image(img, sheet)
+    (r,) = results
+    L_solid = {d: truth["coupons"][0]["L_true"][d] for d in (0, 240)}
+    for dot in (0, 240):
+        ps = sorted((p["coverage"], p["L"]) for p in r.patches if p["level"] == dot)
+        L = np.array([L for _, L in ps])
+        assert np.all(np.diff(L) < 1.0)  # more dots -> darker (within noise)
+        assert abs(L[-1] - L_solid[dot]) < 1.5  # 100% coverage = the solid patch
+    bare = [p["L"] for p in r.patches if p.get("coverage") == 0.0]
+    assert abs(bare[0] - 100) < 1.5
+
+    import tempfile
+    from lasercal.measure import write_results
+    with tempfile.TemporaryDirectory() as d:
+        write_results(results, sheet, Path(d) / "m.csv")
+        assert read_measurements(Path(d) / "m.csv") == {} or all(
+            not v["g"] for v in read_measurements(Path(d) / "m.csv").values())  # fit skips dither patches

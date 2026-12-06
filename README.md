@@ -436,6 +436,26 @@ times the noise), it:
 To get paler highlights, use a faster speed. To check whether a jump is truly a jump rather than a
 steep slope, measure grays between the two levels it names (`target --values`).
 
+#### Bridging the gap: the dither test sheet (experimental)
+
+Tones inside the gap can be faked by mixing bare pixels with burned ones: from a distance the eye
+averages them. How well that works depends on how single burned pixels actually come out, so it's
+calibrated like everything else, with its own small sheet:
+
+```bash
+lasercal target --out dither.svg --speeds 64,128,256 --powers 30 --lines-per-cm 100 \
+                --first-coupon 20 --dither-dots 240,0
+```
+
+Each block mixes bare wood with "dot" pixels of the given grays (240 = the lightest burn, 0 = full
+black) at coverages from 5% to 95%, plus solid and all-bare references. The dots are laid out by error
+diffusion at 1 pixel per scan line, so **engrave it at exactly the printed size, at lines/cm =
+10 × px/mm (100 lines/cm by default)**, and don't scale it.
+
+`measure` reads dithered patches by their *average reflected light* and reports each patch's
+`coverage`. `fit` doesn't use dither patches yet: building them into `apply` is the next step, once
+real sheets show how predictable the mix is.
+
 #### Clipping glossy char
 
 The darkest burns are sometimes **glossy** and photograph *lighter* than they look, so the curve
@@ -550,6 +570,8 @@ Generate a test sheet: one block per combination of speed × power × lines/cm.
 | `--levels N` | Gray levels, evenly spaced, both ends included [20] |
 | `--gray-range LO,HI` | Spread the levels over this range only [0,255] |
 | `--values LIST` | Use exactly these grays as the levels, e.g. dense near white (overrides `--levels`) |
+| `--dither-dots LIST` | Make a dither test sheet: dot grays to mix with bare pixels, e.g. `240,0` (experimental) |
+| `--dither-coverages LIST` | Dot coverages in % for the dither sheet [0,5,10,20,35,50,65,80,90,95,100] |
 | `--repeats N` | Copies of each level per block [1] |
 | `--patch-mm`, `--gap-mm` | Patch size and gap [4, 1.5] |
 | `--marker-mm`, `--quiet-mm` | Marker size and white margin [7, 2] |
@@ -705,6 +727,7 @@ Written by `target` and `verify make`; read by `measure`, `simulate` and `verify
 |---|---|
 | `coupon`, `speed_mm_s`, `power_pct`, `lines_per_cm` | Which block, and its settings |
 | `patch_id`, `level` | Patch and the gray it was engraved with |
+| `coverage` | Dither test sheets only: fraction of dot pixels (`L` is then the lightness of the average light) |
 | `L` | Median relative lightness L\* |
 | `L_mad` | Robust spread of L\* within the patch (1.4826 × MAD) |
 | `n_px` | Pixels sampled |

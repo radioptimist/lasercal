@@ -59,6 +59,8 @@ import numpy as np
 from PIL import Image
 
 LAYOUT_VERSION = 3
+#: Default dot coverages for a dither test sheet.
+DITHER_COVERAGES = [0.0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.95, 1.0]
 ARUCO_DICT_NAME = "DICT_4X4_250"
 ARUCO_DICT_ID = cv2.aruco.DICT_4X4_250
 MAX_COUPONS = 250 // 4
@@ -95,6 +97,10 @@ class TargetSpec:
     t_values: list[float] | None = None
     #: Number of the first block; the sheet's marker IDs are 4*first .. 4*first+3.
     first_index: int = 0
+    #: Dither test sheet: dot grays to mix with bare pixels (e.g. [240, 0]).
+    dither_dots: list[float] | None = None
+    #: Fractions of dot pixels to test (0 = all bare, 1 = solid dot gray).
+    dither_coverages: list[float] | None = None
 
     def __post_init__(self) -> None:
         # Accept a single value or a list for each swept setting.
@@ -121,6 +127,12 @@ class TargetSpec:
                 raise ValueError("t_values must match values")
         if self.repeats < 1:
             raise ValueError("repeats must be >= 1")
+        if self.dither_dots is not None:
+            if not self.dither_dots or min(self.dither_dots) < 0 or max(self.dither_dots) >= 255:
+                raise ValueError("dither dot grays must be in 0..254")
+            cov = self.dither_coverages or DITHER_COVERAGES
+            if min(cov) < 0 or max(cov) > 1:
+                raise ValueError("dither coverages must be fractions between 0 and 1")
         n = len(self.speeds_mm_s) * len(self.powers_pct) * len(self.lines_per_cm)
         if self.first_index < 0 or self.first_index + n > MAX_COUPONS:
             raise ValueError(
@@ -278,12 +290,28 @@ def _rect(x, y, w, h) -> list[float]:
     return [round(float(x), 4), round(float(y), 4), round(float(w), 4), round(float(h), 4)]
 
 
+def dither_items(spec: TargetSpec) -> list[tuple[float, float]]:
+    """(dot gray, coverage) for every patch kind on a dither test sheet; one all-bare patch."""
+    cov = sorted(set(spec.dither_coverages or DITHER_COVERAGES))
+    items = [(255.0, 0.0)] if 0.0 in cov else []
+    items += [(float(d), float(c)) for d in spec.dither_dots for c in cov if c > 0]
+    return items
+
+
 def block_geometry(spec: TargetSpec) -> dict:
     """Block-local geometry (mm), shared by every block on the sheet."""
-    vals = spec.gray_values()
-    grid = arrange_levels(len(vals), spec.repeats, spec.seed, vals=None if spec.values is None else vals,
-                          reserve_first=spec.label)
-    t_of = dict(zip(vals.tolist(), spec.t_values)) if spec.t_values is not None else None
+    if spec.dither_dots:
+        # Patches are (dot gray, coverage) pairs: arrange their indices.
+        items = dither_items(spec)
+        vals = np.arange(len(items), dtype=float)
+        grid = arrange_levels(len(items), spec.repeats, spec.seed, vals=vals, reserve_first=spec.label)
+        t_of = None
+    else:
+        items = None
+        vals = spec.gray_values()
+        grid = arrange_levels(len(vals), spec.repeats, spec.seed, vals=None if spec.values is None else vals,
+                              reserve_first=spec.label)
+        t_of = dict(zip(vals.tolist(), spec.t_values)) if spec.t_values is not None else None
     rows, cols = grid.shape
     P, G = spec.patch_mm, spec.gap_mm
     patches = []
@@ -293,10 +321,14 @@ def block_geometry(spec: TargetSpec) -> dict:
             if v < 0:
                 continue  # the number cell
             x, y = c * (P + G), r * (P + G)
+            if items is not None:
+                dot, cov = items[int(v)]
+                v = dot
             patches.append(
                 {
                     "id": len(patches),
                     "level": int(v) if v.is_integer() else round(v, 3),
+                    **({"coverage": cov} if items is not None else {}),
                     "row": r,
                     "col": c,
                     "rect": _rect(x, y, P, P),
@@ -365,7 +397,8 @@ def build_layout(spec: TargetSpec, extra: dict | None = None) -> dict:
     layout = {
         "layout_version": LAYOUT_VERSION,
         "aruco_dict": ARUCO_DICT_NAME,
-        "spec": asdict(spec),
+        "spec": {k: v for k, v in asdict(spec).items()
+                 if not (k in ("dither_dots", "dither_coverages") and v is None)},
         "sheet_size_mm": [round(W, 4), round(H, 4)],
         "frame": frame,
         "block": block,
@@ -457,10 +490,39 @@ def _px(v: float, ppm: float) -> int:
     return int(round(v * ppm))
 
 
-def patch_pixels(level: float, shape: tuple[int, int], seed: int, patch_id: int) -> np.ndarray | int:
+def error_diffusion_mask(coverage: float, shape: tuple[int, int]) -> np.ndarray:
+    """Boolean mask with ``coverage`` of the pixels set, laid out by serpentine
+    Floyd-Steinberg error diffusion (deterministic, evenly spread dots)."""
+    h, w = shape
+    err = np.full((h + 1, w + 2), 0.0)
+    out = np.zeros((h, w), bool)
+    for y in range(h):
+        xs = range(w) if y % 2 == 0 else range(w - 1, -1, -1)
+        step = 1 if y % 2 == 0 else -1
+        for x in xs:
+            v = coverage + err[y, x + 1]
+            on = v >= 0.5
+            out[y, x] = on
+            e = v - (1.0 if on else 0.0)
+            err[y, x + 1 + step] += e * 7 / 16
+            err[y + 1, x + 1 - step] += e * 3 / 16
+            err[y + 1, x + 1] += e * 5 / 16
+            err[y + 1, x + 1 + step] += e * 1 / 16
+    return out
+
+
+def patch_pixels(level: float, shape: tuple[int, int], seed: int, patch_id: int,
+                 coverage: float | None = None) -> np.ndarray | int:
     """Pixel values for one patch. Integer levels are flat; fractional levels get
     seeded TPDF dither (two +/-0.5 LSB uniforms), so the patch *average* hits the
-    fractional gray exactly in expectation."""
+    fractional gray exactly in expectation. With ``coverage`` (dither test
+    sheets), that fraction of pixels is ``level`` and the rest bare (255)."""
+    if coverage is not None:
+        if coverage <= 0:
+            return 255
+        if coverage >= 1:
+            return int(level)
+        return np.where(error_diffusion_mask(coverage, shape), int(level), 255).astype(np.uint8)
     if float(level).is_integer():
         return int(level)
     rng = np.random.default_rng([seed, patch_id])
@@ -477,7 +539,8 @@ def render_patch_bitmap(layout: dict) -> np.ndarray:
     for p in block["patches"]:
         x, y, w, h = p["rect"]
         x0, y0, x1, y1 = _px(x, ppm), _px(y, ppm), _px(x + w, ppm), _px(y + h, ppm)
-        img[y0:y1, x0:x1] = patch_pixels(p["level"], (y1 - y0, x1 - x0), layout["spec"]["seed"], p["id"])
+        img[y0:y1, x0:x1] = patch_pixels(p["level"], (y1 - y0, x1 - x0), layout["spec"]["seed"], p["id"],
+                                         p.get("coverage"))
     return img
 
 
@@ -494,7 +557,7 @@ def render_sheet(
             for p in layout["block"]["patches"]:
                 x, y, w, h = p["rect"]
                 sl = np.s_[_px(oy + y, ppm) : _px(oy + y + h, ppm), _px(ox + x, ppm) : _px(ox + x + w, ppm)]
-                img[sl] = patch_pixels(p["level"], img[sl].shape, layout["spec"]["seed"], p["id"])
+                img[sl] = patch_pixels(p["level"], img[sl].shape, layout["spec"]["seed"], p["id"], p.get("coverage"))
     if fiducials:
         rects, polys = fiducial_shapes(layout)
         for x, y, w, h in rects:

@@ -509,12 +509,17 @@ def measure_sheet(
             ok = valid[sl] & (F[sl] > 0)
             n = int(ok.sum())
             row = {"patch_id": p["id"], "level": p["level"], "x_mm": round(cx, 4), "y_mm": round(cy, 4), "n_px": n}
+            if "coverage" in p:
+                row["coverage"] = p["coverage"]
             if n < 10:
                 row.update(L=float("nan"), L_mad=float("nan"))
             else:
-                Lpx = color.y_to_lstar(np.clip(Y[sl][ok] / F[sl][ok], 0, None))
-                med = float(np.median(Lpx))
-                row.update(L=med, L_mad=float(1.4826 * np.median(np.abs(Lpx - med))))
+                rel = np.clip(Y[sl][ok] / F[sl][ok], 0, None)
+                Lpx = color.y_to_lstar(rel)
+                # A dithered patch is a mix of dots and bare wood: what the eye sees is the
+                # *average reflected light*, not the median pixel.
+                L = float(color.y_to_lstar(rel.mean())) if "coverage" in p else float(np.median(Lpx))
+                row.update(L=L, L_mad=float(1.4826 * np.median(np.abs(Lpx - np.median(Lpx)))))
             res.patches.append(row)
         results.append(res)
     return results
@@ -588,9 +593,9 @@ def measure_image(
 # Output
 # --------------------------------------------------------------------------
 
-PATCH_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "patch_id", "level",
+PATCH_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "patch_id", "level", "coverage",
                 "L", "L_mad", "n_px", "x_mm", "y_mm"]
-LEVEL_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "level",
+LEVEL_FIELDS = ["coupon", "speed_mm_s", "power_pct", "lines_per_cm", "level", "coverage",
                 "L", "L_sd", "L_mad", "n_patches"]
 
 
@@ -603,17 +608,18 @@ def _fmt(v):
 
 
 def per_level(res: CouponResult) -> list[dict]:
-    """Aggregate repeats: mean L over patches of each level (and their SD)."""
+    """Aggregate repeats: mean L over patches of each level (and coverage, on dither sheets)."""
     rows = []
-    levels = sorted({p["level"] for p in res.patches})
-    for g in levels:
-        ps = [p for p in res.patches if p["level"] == g and np.isfinite(p["L"])]
+    kinds = sorted({(p["level"], p.get("coverage")) for p in res.patches}, key=lambda k: (k[0], k[1] or 0))
+    for g, cov in kinds:
+        ps = [p for p in res.patches if (p["level"], p.get("coverage")) == (g, cov) and np.isfinite(p["L"])]
         if not ps:
             continue
         L = np.array([p["L"] for p in ps])
         rows.append(
             {
                 "level": g,
+                "coverage": cov,
                 "L": float(L.mean()),
                 "L_sd": float(L.std(ddof=1)) if len(L) > 1 else float("nan"),
                 "L_mad": float(np.sqrt(np.mean([p["L_mad"] ** 2 for p in ps]))),

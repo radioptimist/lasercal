@@ -166,3 +166,39 @@ def test_cli_values(tmp_path):
     assert layout["spec"]["levels"] == 8
     assert main(["target", "--out", str(tmp_path / "d.svg"), "--values", "0,10,10"]) == 2
     assert main(["target", "--out", str(tmp_path / "e.svg"), "--values", "0,10", "--gray-range", "0,255"]) == 2
+
+
+def test_dither_sheet_patches_and_coverage():
+    from lasercal.target import DITHER_COVERAGES, render_patch_bitmap
+
+    layout = build_layout(TargetSpec(speeds_mm_s=[128], dither_dots=[240, 0]))
+    patches = layout["block"]["patches"]
+    kinds = {(p["level"], p["coverage"]) for p in patches}
+    assert (255, 0.0) in kinds  # one all-bare reference
+    assert {(240, c) for c in DITHER_COVERAGES if c > 0} <= kinds
+    assert {(0, c) for c in DITHER_COVERAGES if c > 0} <= kinds
+    bmp = render_patch_bitmap(layout)
+    ppm = layout["spec"]["px_per_mm"]
+    for p in patches:
+        x, y, w, h = p["rect"]
+        px = bmp[round(y * ppm):round((y + h) * ppm), round(x * ppm):round((x + w) * ppm)]
+        assert (px < 255).mean() == pytest.approx(p["coverage"], abs=0.02)
+        assert set(np.unique(px)) <= {p["level"], 255}  # only dot gray and bare
+
+
+def test_dither_options_dont_change_ordinary_layouts():
+    a = build_layout(TargetSpec(speeds_mm_s=[100.0, 200.0], powers_pct=[60.0]))
+    assert "dither_dots" not in a["spec"] and "dither_coverages" not in a["spec"]
+
+
+def test_cli_dither(tmp_path):
+    import json as _json
+
+    from lasercal.cli import main
+
+    assert main(["target", "--out", str(tmp_path / "d.svg"), "--speeds", "128", "--dither-dots", "240",
+                 "--dither-coverages", "0,25,50,100"]) == 0
+    layout = _json.loads((tmp_path / "d.layout.json").read_text())
+    assert sorted({(p["level"], p["coverage"]) for p in layout["block"]["patches"]}) == \
+        [(240, 0.25), (240, 0.5), (240, 1.0), (255, 0.0)]
+    assert main(["target", "--out", str(tmp_path / "e.svg"), "--dither-dots", "240", "--values", "0,128"]) == 2
